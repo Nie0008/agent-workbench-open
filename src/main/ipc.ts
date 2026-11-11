@@ -6,11 +6,14 @@ import type { PermissionResponseOrigin } from './taskService';
 import type { WorkbenchEvent } from '../shared/types';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { ProjectBoard } from './projectBoard';
 import { tree, readTextFile, writeTextFile, lineDiff, gitDiffPath, isGitRepo } from './files';
 
 export function registerIpc(taskService: TaskService, getWindow: () => BrowserWindow | null, dataDir: string,
   hideWindow?: () => boolean | Promise<boolean>) {
   const ts = taskService;
+  const board = new ProjectBoard(ts);
+  const boardTimer=setInterval(()=>{void board.updateEnabled();},120_000);boardTimer.unref();
   const ipcLog = (msg: string) => {
     try { fs.appendFileSync(path.join(dataDir, 'main.log'), `${new Date().toISOString()} [ipc] ${msg}\n`); } catch { /* ignore */ }
   };
@@ -71,6 +74,13 @@ export function registerIpc(taskService: TaskService, getWindow: () => BrowserWi
   h('app.windowState', () => ({ visible: getWindow()?.isVisible() ?? false }));
 
   h('tasks.progress', (p) => ts.progress(p.projectId));
+  h('board.list', (p) => board.list(p.refresh===true));
+  h('board.facts', (p) => board.facts(String(p.id),p.remote===true));
+  h('board.link', (p) => board.link(String(p.cwd),p.projectId===null?null:String(p.projectId)));
+  h('board.profiles', () => board.profiles());
+  h('board.preview', (p) => board.preview(String(p.id)));
+  h('board.enable', (p) => board.enableSummary(String(p.id),String(p.profileId),String(p.token),p.sourceIds));
+  h('board.disable', (p) => board.disableSummary(String(p.id)));
   h('project.memory.get', (p) => ts.projectMemory(p.projectId));
   h('project.memory.set', (p) => ts.updateMemory(p.projectId,p.facts,p.expectedVersion,p.source));
   h('project.memory.entries.list', (p) => ts.listMemoryEntries(p.projectId,p.filters ?? {}));

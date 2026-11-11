@@ -183,8 +183,8 @@ export class Store {
   recentSessions(projectId?: string): SessionRow[] {
     const db=this.ensure();
     const rows=projectId
-      ? db.prepare('SELECT * FROM sessions WHERE project_id=? ORDER BY created_at DESC LIMIT 200').all(projectId)
-      : db.prepare('SELECT * FROM sessions ORDER BY created_at DESC LIMIT 200').all();
+      ? db.prepare("SELECT * FROM sessions WHERE project_id=? AND (status IN ('running','waiting_permission','resuming') OR id IN (SELECT id FROM sessions WHERE project_id=? ORDER BY updated_at DESC LIMIT 200)) ORDER BY updated_at DESC").all(projectId, projectId)
+      : db.prepare("SELECT * FROM sessions WHERE status IN ('running','waiting_permission','resuming') OR id IN (SELECT id FROM sessions ORDER BY updated_at DESC LIMIT 200) ORDER BY updated_at DESC").all();
     return (rows as any[]).map(r=>this.rowToSession(r)).reverse();
   }
   listSessions(projectId: string): SessionRow[] {

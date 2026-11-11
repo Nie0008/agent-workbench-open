@@ -133,8 +133,8 @@ export class TaskService {
     this.memory = new MemoryService(store);
   }
   waitTaskEvents(targets: WatchTarget[], timeoutMs?: number, signal?: AbortSignal) { return this.waiter.wait(targets, timeoutMs, signal); }
-  progress(projectId?: string) {
-    const sessions = this.store.recentSessions(projectId);
+  progress(projectId?: string, all = false) {
+    const sessions = all && projectId ? this.store.listSessions(projectId) : this.store.recentSessions(projectId);
     const now = Date.now();
     return {ok:true, serverTime:new Date(now).toISOString(), tasks:sessions.map(s => {
       const last = this.store.latestEvent(s.id, true);

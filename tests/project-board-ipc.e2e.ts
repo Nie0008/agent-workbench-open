@@ -1,0 +1,43 @@
+// Isolated Electron UI/IPC check: all projects, Codex responses and model calls are synthetic.
+import {app,BrowserWindow} from 'electron';
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import {Store} from '../src/main/store';
+import {CredentialManager} from '../src/main/credentials';
+import {TaskService} from '../src/main/taskService';
+import {registerIpc} from '../src/main/ipc';
+
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'awb-board-e2e-'));
+console.log(JSON.stringify({pid:process.pid,startedAt:new Date().toISOString(),cwd:process.cwd(),dataDir:root,purpose:'isolated project board UI and IPC'}));
+app.setPath('userData',root);app.on('window-all-closed',()=>{});
+let win:BrowserWindow|undefined,store:Store|undefined,service:TaskService|undefined;let exitCode=0;
+(async()=>{try{
+ const fixture=path.join(root,'project');fs.mkdirSync(fixture);fs.writeFileSync(path.join(fixture,'README.md'),'模拟项目：代码已完成，部署待确认。');
+ const codex=path.join(root,'codex-fixture');fs.writeFileSync(codex,`#!/usr/bin/env node\nconst readline=require('node:readline');readline.createInterface({input:process.stdin}).on('line',line=>{const x=JSON.parse(line);if(!x.id)return;let result={};if(x.method==='thread/list')result={data:[],nextCursor:null};process.stdout.write(JSON.stringify({id:x.id,result})+'\\n');});`);fs.chmodSync(codex,0o755);process.env.WORKBENCH_CODEX_PATH=codex;
+ await app.whenReady();store=new Store(path.join(root,'board.db'));
+ const vault={isEncryptionAvailable:()=>true,encryptString:(s:string)=>Buffer.from(s),decryptString:(b:Buffer)=>b.toString()};
+ const creds=new CredentialManager(path.join(root,'missing.db'),{store,vault});service=new TaskService(store,creds,()=>[]);
+ const source=creds.saveLocalSource({name:'模拟来源',baseUrl:'https://fixture.invalid/v1',model:'fixture',apiKey:'fixture-key'});
+ service.modelCatalog.save({name:'模拟模型',providerId:source.providerId,model:'fixture',agents:['claude-code']});
+ service.createProject(fixture,'模拟项目');
+ let calls=0;globalThis.fetch=async()=>{calls++;return calls===1?({ok:false,status:503} as any):({ok:true,json:async()=>({content:[{type:'text',text:'模拟摘要：部署待确认。'}]})} as any);};
+ win=new BrowserWindow({show:false,webPreferences:{preload:path.resolve('dist/preload/preload.cjs'),sandbox:true,contextIsolation:true}});
+ registerIpc(service,()=>win!,root);await win.loadFile(path.resolve('dist/renderer/index.html'));
+ const js=(s:string)=>win!.webContents.executeJavaScript(s);
+ const wait=async(s:string)=>{for(let i=0;i<200;i++){if(await js(s))return;await new Promise(r=>setTimeout(r,100));}throw Error('页面状态超时：'+s+'；页面内容：'+await js('document.body.innerText.slice(0,3000)'));};
+ const click=async(text:string)=>{await wait(`!![...document.querySelectorAll('button')].find(x=>x.textContent.trim()===${JSON.stringify(text)} && !x.disabled)`);await js(`(()=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent.trim()===${JSON.stringify(text)});b.click();})()`);};
+ await wait("document.body.innerText.includes('模拟项目')");
+ await js("[...document.querySelectorAll('.overview-card')].find(x=>x.textContent.includes('模拟项目')).click()");
+ await wait("document.body.innerText.includes('设置自动摘要')");
+ await click('设置自动摘要');await wait("document.body.innerText.includes('摘要输入预览')");
+ assert.equal(await js("document.body.innerText.includes('模拟来源')"),true);
+ await click('取消');await wait("!document.body.innerText.includes('摘要输入预览')");
+ await click('设置自动摘要');await wait("document.body.innerText.includes('摘要输入预览')");await click('确认启用并生成');
+ await wait("document.body.innerText.includes('模型请求失败')");
+ await click('设置自动摘要');await wait("document.body.innerText.includes('摘要输入预览')");await click('确认启用并生成');
+ await wait("document.body.innerText.includes('模拟摘要：部署待确认')");assert.equal(calls,2);
+ await click('← 项目总览');await wait("document.body.innerText.includes('模拟摘要：部署待确认')");
+ console.log('PASS: actual Electron renderer, IPC, synthetic Codex and model: preview, cancel, failure/retry, summary, return');
+}catch(e){exitCode=1;console.error(e);}finally{await service?.shutdown();store?.close();if(win&&!win.isDestroyed())win.destroy();fs.rmSync(root,{recursive:true,force:true});app.exit(exitCode);}})();
