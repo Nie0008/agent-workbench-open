@@ -149,6 +149,55 @@ test('macOS local install verifies SHA, handles quoted paths, keeps backups and 
   } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test('macOS double-click update reuses one installed path, clears preview flags and refuses a running app', { skip: process.platform !== 'darwin' }, () => {
+  const f = fixture('darwin', process.arch);
+  try {
+    for (const file of ['scripts/install-local.mjs', 'scripts/package-platform.mjs', '安装或更新.command']) {
+      write(f.root, file, fs.readFileSync(path.join(repository, file), 'utf8'), file.endsWith('.command') ? 0o755 : undefined);
+    }
+    write(f.root, 'scripts/build.mjs', 'import fs from "node:fs"; fs.writeFileSync("build-seen", "yes");');
+    write(f.runtime, 'Electron.app/Contents/MacOS/Electron', [
+      '#!/bin/sh', 'set -eu',
+      'if [ "$1" = "-p" ]; then',
+      '  printf \'%s\\n\' \'{"platform":"darwin","arch":"' + process.arch + '"}\'',
+      '  exit 0', 'fi',
+      'printf "%s\\n" "${WORKBENCH_DATA_DIR-unset}" "${WORKBENCH_SKIP_LOCK-unset}" "${WORKBENCH_DEBUG-unset}" "$@" > "$AWB_TEST_CAPTURE"',
+    ].join('\n') + '\n', 0o755);
+    fs.cpSync(f.runtime, path.join(f.root, 'node_modules/electron/dist'), { recursive: true });
+    write(f.root, 'test-bin/open', '#!/bin/sh\nprintf "%s\\n" "$@" > "$AWB_TEST_OPEN"\n', 0o755);
+    write(f.root, 'saved-data/workbench.db', 'keep existing user history');
+    const apps = path.join(f.root, "User's Applications");
+    const target = path.join(apps, 'Agent Workbench.app');
+    const capture = path.join(f.root, 'invocations');
+    const opened = path.join(f.root, 'opened');
+    const env = { ...process.env, PATH: path.join(f.root, 'test-bin') + path.delimiter + process.env.PATH,
+      WORKBENCH_APPLICATIONS_DIR: apps, WORKBENCH_BIN_DIR: path.join(f.root, 'commands'),
+      WORKBENCH_DATA_DIR: path.join(f.root, 'preview-data'), WORKBENCH_SKIP_LOCK: '1', WORKBENCH_DEBUG: '1',
+      AWB_TEST_CAPTURE: capture, AWB_TEST_OPEN: opened };
+    const run = () => spawnSync('sh', [path.join(f.root, '安装或更新.command')], { env, encoding: 'utf8' });
+    const first = run();
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.deepEqual(fs.readFileSync(capture, 'utf8').trim().split('\n'), [
+      'unset', 'unset', 'unset', path.join(target, 'Contents/Resources/app/dist/main/cli.js'), 'setup', '--noninteractive',
+    ]);
+    assert.equal(fs.readFileSync(opened, 'utf8').trim(), target);
+    write(target, 'old-only.txt', 'keep rollback copy');
+    const second = run();
+    assert.equal(second.status, 0, second.stdout + second.stderr);
+    assert.equal(fs.readFileSync(opened, 'utf8').trim(), target);
+    const backup = fs.readdirSync(apps).find(name => name.startsWith('Agent Workbench.app.backup-'))!;
+    assert.equal(fs.readFileSync(path.join(apps, backup, 'old-only.txt'), 'utf8'), 'keep rollback copy');
+    assert.equal(fs.readFileSync(path.join(f.root, 'saved-data/workbench.db'), 'utf8'), 'keep existing user history');
+    fs.unlinkSync(path.join(f.root, 'build-seen'));
+    write(f.root, 'test-bin/ps', '#!/bin/sh\nprintf "%s/Agent Workbench.app/Contents/MacOS/Electron\\n" "$WORKBENCH_APPLICATIONS_DIR"\n', 0o755);
+    const blocked = run();
+    assert.notEqual(blocked.status, 0);
+    assert.match(blocked.stderr, /正式版仍在运行/);
+    assert.equal(fs.existsSync(path.join(f.root, 'build-seen')), false, 'refused before rebuilding');
+    assert.equal(fs.existsSync(path.join(target, 'Contents/MacOS/Electron')), true);
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test('macOS installation refuses a running target and leaves it and its tasks alone', { skip: process.platform !== 'darwin' }, async () => {
   const f = fixture('darwin', process.arch);
   let child: ReturnType<typeof spawn> | undefined;

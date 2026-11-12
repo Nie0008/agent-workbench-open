@@ -32,6 +32,8 @@ sh install.sh --archive /absolute/path/agent-workbench-0.4.0-darwin-arm64.zip
 
 安装器先校验 SHA-256，保留已有应用和命令的备份；目标应用正在运行时拒绝替换。它不安装 DSH 或其他 Agent。安装后扫描本机 Agent 和模型配置，询问是否导入；非交互安装仅显示发现项，不导入。macOS 首次打开未签名应用时，可按系统提示右键「打开」。
 
+macOS 本机源码更新：先正常退出正式版，再双击仓库根目录的 [安装或更新.command](安装或更新.command)，也可运行 `npm run install:local`。入口会构建、校验并覆盖 `~/Applications/Agent Workbench.app`，然后打开这一套正式版；原应用保留备份，任务历史和模型配置继续使用正式版默认数据目录 `~/Library/Application Support/Agent Workbench`。正式版仍在运行时会停止更新，不自动中断任务，也不会另开预览实例。预览数据会保留，不自动合并到正式版；使用自定义数据目录的实例请沿用对应的安装与启动方式。
+
 ```sh
 workbench scan --json
 workbench setup
@@ -113,9 +115,12 @@ npm test
 npm start
 npm run build
 npm run package:portable
+npm run install:local  # macOS：覆盖更新正式版，须先退出应用
 ```
 
 `npm run package` 兼容原打包入口，但现在只生成候选文件，不替换正式应用。每个平台必须在对应的原生环境打包；CI 提供三平台构建和包运行检查，发布须使用与版本一致、已进入主线的标签。源码安装可用 `npm link` 获得 `agent-workbench`，或使用 `npm run cli -- agents`；新命令可用 `npm run workbench -- --help`。
+
+日常使用固定位置的正式版。隔离预览仅用于明确的验收任务，结束后退出对应实例并保留其数据，不把临时预览副本当作另一个日常安装。
 
 ## 文档与仓库范围
 

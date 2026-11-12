@@ -13,6 +13,7 @@
     "build:test": "node scripts/build.mjs --test",
     "mcp": "node dist/main/mcp/entry.js",
     "package": "node scripts/package-app.mjs",
+    "install:local": "node scripts/install-local.mjs",
     "workbench": "node dist/main/cli.js",
     "package:portable": "node scripts/package-platform.mjs",
     "cli": "node bin/agent-workbench.mjs"
