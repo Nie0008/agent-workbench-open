@@ -140,8 +140,8 @@ export class TaskService {
       const last = this.store.latestEvent(s.id, true);
       const active = s.status === 'running';
       const lastAt = last?.createdAt ?? s.createdAt;
-      return {taskId:s.id,projectId:s.projectId,parentTaskId:s.parentSessionId,title:s.title,agentId:s.agentId,model:s.model,status:s.status,
-        runtimePresent:this.runtimes.has(s.id) && !this.runtimes.get(s.id)?.ended,lastActivityAt:lastAt,lastEventType:last?.type ?? null,
+      return {taskId:s.id,projectId:s.projectId,parentTaskId:s.parentSessionId,title:s.title,agentId:s.agentId,model:s.model,status:s.status,createdAt:s.createdAt,updatedAt:s.updatedAt,
+        runtimePresent:this.runtimes.has(s.id) && !this.runtimes.get(s.id)?.ended,lastActivityAt:lastAt,latestEventAt:last?.createdAt??null,lastEventType:last?.type ?? null,
         quietSeconds:Math.max(0,Math.floor((now-Date.parse(lastAt))/1000)),
         suspectedStall:active && now-Date.parse(lastAt)>120000,
         waitReason:s.status==='waiting_permission'?'等待授权':active && last?.type==='tool_request'?'工具执行中':active?'等待执行器输出':s.status==='resuming'?'需发送消息恢复':null,

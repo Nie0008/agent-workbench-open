@@ -86,3 +86,95 @@ test('summary rejects truncated model responses instead of saving partial result
  try{const p=await board.preview('p');await assert.rejects(board.enableSummary('p','m',p.token,['a']),/截断/);assert.equal(maxTokens,2048);assert.deepEqual(thinking,{type:'disabled'});assert.equal(state.has('projectBoard.v1'),false);}
  finally{globalThis.fetch=oldFetch;}
 });
+
+test('version settings retain old summaries and keep fixed stages and archived versions separate',async()=>{
+ const state=new Map<string,string>();state.set('projectBoard.v1',JSON.stringify({links:{},summaries:{p:{profileId:'old',text:'旧项目摘要',sourceIds:['a'],hash:'h',updatedAt:'old'}}}));
+ const service:any={store:{getKV:(k:string)=>state.get(k)??null,setKV:(k:string,v:string)=>state.set(k,v)}};const board=new ProjectBoard(service);(board as any).project=async()=>({id:'p'});
+ await board.configure('p','type',{type:'development'});let c=await board.configure('p','addVersion',{name:'V1.0'});const first=c.versions[0].id;
+ c=await board.configure('p','addVersion',{name:'V1.1'});const second=c.versions[1].id;assert.equal(c.focusVersionId,first);
+ await assert.rejects(board.configure('p','addVersion',{name:'v1.1'}),/重复/);
+ await board.configure('p','stage',{versionId:first,stage:'测试联调'});await board.configure('p','stage',{versionId:second,stage:'研发实现'});
+ c=await board.configure('p','focus',{versionId:second});assert.equal(c.versions.find(v=>v.id===first)!.stage.fixed,'测试联调');assert.equal(c.versions.find(v=>v.id===second)!.stage.fixed,'研发实现');
+ await assert.rejects(board.configure('p','stages',{stages:['需求梳理']}),/固定或并行阶段/);
+ c=await board.configure('p','archiveVersion',{versionId:first});assert.equal(c.versions.find(v=>v.id===first)!.archived,true);c=await board.configure('p','restoreVersion',{versionId:first});assert.equal(c.versions.find(v=>v.id===first)!.stage.fixed,'测试联调');
+ await assert.rejects(board.configure('p','type',{type:'operations',policy:'map',mapping:{'测试联调':'执行推广'}}),/每个阶段/);
+ c=await board.configure('p','type',{type:'operations',policy:'map',mapping:{'测试联调':'执行推广','研发实现':null}});assert.equal(c.versions.find(v=>v.id===first)!.stage.fixed,'执行推广');assert.equal(c.versions.find(v=>v.id===second)!.stage.mode,'auto');assert.equal(c.versions.find(v=>v.id===first)!.stage.history.at(-1)!.stage,'测试联调');
+ assert.equal(JSON.parse(state.get('projectBoard.v1')!).summaries.p.text,'旧项目摘要');
+});
+
+test('version summaries bind selected sources and never overwrite another version or a fixed stage',async()=>{
+ const state=new Map<string,string>();const requests:any[]=[];const previous=globalThis.fetch;
+ const service:any={store:{getKV:(k:string)=>state.get(k)??null,setKV:(k:string,v:string)=>state.set(k,v)},modelCatalog:{availableProfiles:()=>[{id:'m',providerId:'p',model:'fixture'}]},credentials:{resolve:()=>({base:{ANTHROPIC_BASE_URL:'https://example.invalid/v1'},secret:{ANTHROPIC_API_KEY:'fake'}})}};
+ const board=new ProjectBoard(service);(board as any).project=async()=>({id:'p'});(board as any).facts=async()=>({sources:[{id:'a',label:'V1.0 记录',text:'一版结果'},{id:'b',label:'V1.1 记录',text:'二版结果'}]});
+ globalThis.fetch=async(_url:any,opts:any)=>{const request=JSON.parse(opts.body);requests.push(request);const first=request.messages[0].content.includes('一版结果');return {ok:true,json:async()=>({content:[{type:'text',text:JSON.stringify({type:'development',stage:first?'测试联调':'研发实现',text:first?'一版摘要':'二版摘要',evidence:[first?'a':'b']})}]})} as any;};
+ try{
+  await board.configure('p','type',{type:'development'});let c=await board.configure('p','addVersion',{name:'V1.0'});const v1=c.versions[0].id;c=await board.configure('p','addVersion',{name:'V1.1'});const v2=c.versions[1].id;
+  await board.configure('p','stage',{versionId:v1,stage:'研发实现'});
+  let p=await board.preview('p',v1);await assert.rejects(board.enableSummary('p','m',p.token,['a']),/版本设置/);
+  p=await board.preview('p',v1);await board.enableSummary('p','m',p.token,['context:settings','a']);
+  p=await board.preview('p',v2);await board.enableSummary('p','m',p.token,['context:settings','b']);
+  const saved=JSON.parse(state.get('projectBoard.v1')!);assert.equal(saved.versionSummaries.p[v1].text,'一版摘要');assert.equal(saved.versionSummaries.p[v2].text,'二版摘要');
+  assert.equal(saved.configs.p.versions[0].stage.fixed,'研发实现');assert.equal(saved.versionSummaries.p[v1].stage,'测试联调');
+  assert.match(JSON.stringify(requests[0]),/一版结果/);assert.doesNotMatch(JSON.stringify(requests[0]),/二版结果/);assert.deepEqual(saved.versionSummaries.p[v1].evidence,['a']);
+ }finally{globalThis.fetch=previous;}
+});
+
+test('in-flight model results cannot overwrite later manual stage changes',async()=>{
+ const state=new Map<string,string>();const old=globalThis.fetch;let finish!:()=>void;let started!:()=>void;const waiting=new Promise<void>(r=>finish=r),entered=new Promise<void>(r=>started=r);
+ const service:any={store:{getKV:(k:string)=>state.get(k)??null,setKV:(k:string,v:string)=>state.set(k,v)},modelCatalog:{availableProfiles:()=>[{id:'m',providerId:'p',model:'fixture'}]},credentials:{resolve:()=>({base:{ANTHROPIC_BASE_URL:'https://example.invalid/v1'},secret:{ANTHROPIC_API_KEY:'fake'}})}};
+ const board=new ProjectBoard(service);(board as any).project=async()=>({id:'p'});(board as any).facts=async()=>({sources:[{id:'a',label:'资料',text:'进展'}]});
+ globalThis.fetch=async()=>{started();await waiting;return {ok:true,json:async()=>({content:[{type:'text',text:JSON.stringify({type:'development',stage:'测试联调',text:'摘要',evidence:['a']})}]})} as any;};
+ try{await board.configure('p','type',{type:'development'});const p=await board.preview('p');const pending=board.enableSummary('p','m',p.token,['context:settings','a']);await entered;await board.configure('p','stage',{stage:'研发实现'});finish();await assert.rejects(pending,/设置已更改/);const saved=JSON.parse(state.get('projectBoard.v1')!);assert.equal(saved.configs.p.stage.fixed,'研发实现');assert.equal(saved.summaries.p,undefined);}
+ finally{finish();globalThis.fetch=old;}
+});
+
+test('older task with newer activity is selected for summary',async()=>{
+ const service:any={store:{getKV:()=>null}};const board=new ProjectBoard(service);
+ (board as any).project=async()=>({rootPath:'/nonexistent/fixture',threads:[],tasks:[
+  {taskId:'old',title:'较早创建',summary:'最近更新',createdAt:'2020-01-01',updatedAt:'2026-01-05',lastActivityAt:'2026-01-05'},
+  ...[1,2,3].map(n=>({taskId:String(n),title:`任务${n}`,summary:'旧结果',createdAt:`2026-01-0${n}`,updatedAt:`2026-01-0${n}`,lastActivityAt:`2026-01-0${n}`}))]});
+ const data=await board.facts('p',false,true);assert.ok(data.sources.some(s=>s.id==='workbench:task:old'));assert.equal(data.sources.filter(s=>s.id.startsWith('workbench:task:')).length,3);
+});
+
+test('expanded document preview includes later test evidence and reveals exactly what would be sent',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'wb-board-excerpt-'));fs.mkdirSync(path.join(dir,'设计文档'));
+ try{
+  fs.writeFileSync(path.join(dir,'设计文档','开发实施计划.md'),'# 计划\n'+('背景材料。'.repeat(500))+'\n独立环境完成 HTTP 集成回归：82 项断言通过。\n## 下一步\n核对真实来源。');
+  const board=new ProjectBoard({store:{getKV:()=>null}} as any);(board as any).project=async()=>({rootPath:dir,threads:[],tasks:[]});
+  const p=await board.preview('p');const doc=p.sources.find(s=>s.id==='doc:设计文档/开发实施计划.md')!;assert.match(doc.text,/82 项断言通过/);assert.match(doc.text,/核对真实来源/);assert.ok(doc.text.length<=1800);
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('changing approved context pauses updates until a new preview, without transmitting changed settings',async()=>{
+ const state=new Map<string,string>();let calls=0;const old=globalThis.fetch;const service:any={store:{getKV:(k:string)=>state.get(k)??null,setKV:(k:string,v:string)=>state.set(k,v)},modelCatalog:{availableProfiles:()=>[{id:'m',providerId:'p',model:'fixture'}]},credentials:{resolve:()=>({base:{ANTHROPIC_BASE_URL:'https://example.invalid/v1'},secret:{ANTHROPIC_API_KEY:'fake'}})}};
+ const board=new ProjectBoard(service);(board as any).project=async()=>({id:'p'});(board as any).refreshCodex=async()=>{};(board as any).facts=async()=>({sources:[{id:'a',label:'资料',text:'进展'}]});
+ globalThis.fetch=async()=>{calls++;return {ok:true,json:async()=>({content:[{type:'text',text:JSON.stringify({type:'development',stage:'测试联调',text:'摘要',evidence:['a']})}]})} as any;};
+ try{await board.configure('p','type',{type:'development'});const p=await board.preview('p');await board.enableSummary('p','m',p.token,['context:settings','a']);await board.configure('p','parallel',{stages:['研发实现']});await board.updateEnabled();const s=JSON.parse(state.get('projectBoard.v1')!).summaries.p;assert.equal(calls,1);assert.equal(s.paused,true);assert.match(s.error,/重新预览/);assert.equal(s.text,'摘要');}
+ finally{globalThis.fetch=old;}
+});
+
+test('model cannot create a stage or type recommendation from invented evidence',async()=>{
+ const state=new Map<string,string>();const old=globalThis.fetch;const service:any={store:{getKV:(k:string)=>state.get(k)??null,setKV:(k:string,v:string)=>state.set(k,v)},modelCatalog:{availableProfiles:()=>[{id:'m',providerId:'p',model:'fixture'}]},credentials:{resolve:()=>({base:{ANTHROPIC_BASE_URL:'https://example.invalid/v1'},secret:{ANTHROPIC_API_KEY:'fake'}})}};
+ const board=new ProjectBoard(service);(board as any).facts=async()=>({sources:[{id:'a',label:'资料',text:'无明确阶段'}]});
+ globalThis.fetch=async()=>({ok:true,json:async()=>({content:[{type:'text',text:JSON.stringify({type:'development',stage:'测试联调',text:'模型摘要',evidence:['invented']})}]})} as any);
+ try{const p=await board.preview('p');const result=await board.enableSummary('p','m',p.token,['context:settings','a']);assert.equal(result.stage,null);assert.equal(result.type,null);assert.match(result.error!,/依据/);}
+ finally{globalThis.fetch=old;}
+});
+
+test('a newer generation wins over an older response for the same project',async()=>{
+ const state=new Map<string,string>();let finish!:()=>void;let started!:()=>void;const waiting=new Promise<void>(r=>finish=r),entered=new Promise<void>(r=>started=r);let calls=0;const old=globalThis.fetch;
+ const service:any={store:{getKV:(k:string)=>state.get(k)??null,setKV:(k:string,v:string)=>state.set(k,v)},modelCatalog:{availableProfiles:()=>[{id:'m',providerId:'p',model:'fixture'}]},credentials:{resolve:()=>({base:{ANTHROPIC_BASE_URL:'https://example.invalid/v1'},secret:{ANTHROPIC_API_KEY:'fake'}})}};
+ const board=new ProjectBoard(service);(board as any).facts=async()=>({sources:[{id:'a',label:'资料',text:'进展'}]});
+ globalThis.fetch=async()=>{const n=++calls;if(n===1){started();await waiting;}return {ok:true,json:async()=>({content:[{type:'text',text:`摘要${n}`}]})} as any;};
+ try{let p=await board.preview('p');const earlier=board.enableSummary('p','m',p.token,['a']);await entered;p=await board.preview('p');await board.enableSummary('p','m',p.token,['a']);finish();await assert.rejects(earlier,/设置已更改/);assert.equal(JSON.parse(state.get('projectBoard.v1')!).summaries.p.text,'摘要2');}
+ finally{finish();globalThis.fetch=old;}
+});
+
+test('a bound version source updates its own summary and records the previous AI stage',async()=>{
+ const state=new Map<string,string>();let content='开发中',calls=0;const old=globalThis.fetch;
+ const service:any={store:{getKV:(k:string)=>state.get(k)??null,setKV:(k:string,v:string)=>state.set(k,v)},modelCatalog:{availableProfiles:()=>[{id:'m',providerId:'p',model:'fixture'}]},credentials:{resolve:()=>({base:{ANTHROPIC_BASE_URL:'https://example.invalid/v1'},secret:{ANTHROPIC_API_KEY:'fake'}})}};
+ const board=new ProjectBoard(service);(board as any).project=async()=>({id:'p'});(board as any).refreshCodex=async()=>{};(board as any).facts=async()=>({sources:[{id:'a',label:'版本任务',text:content}]});
+ globalThis.fetch=async()=>{calls++;return {ok:true,json:async()=>({content:[{type:'text',text:JSON.stringify({type:'development',stage:content==='开发中'?'研发实现':'测试联调',text:content,evidence:['a']})}]})} as any;};
+ try{await board.configure('p','type',{type:'development'});const c=await board.configure('p','addVersion',{name:'V1'});const id=c.versions[0].id;const p=await board.preview('p',id);await board.enableSummary('p','m',p.token,['context:settings','a']);content='测试中';await board.updateEnabled();await board.updateEnabled();const saved=JSON.parse(state.get('projectBoard.v1')!);assert.equal(calls,2);assert.equal(saved.versionSummaries.p[id].stage,'测试联调');assert.equal(saved.configs.p.versions[0].stage.history[0].stage,'研发实现');assert.equal(saved.configs.p.versions[0].stage.history[0].source,'ai');}
+ finally{globalThis.fetch=old;}
+});
