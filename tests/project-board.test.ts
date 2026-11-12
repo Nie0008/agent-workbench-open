@@ -76,3 +76,12 @@ test('approved recent conversations update automatically, without resending unch
  try{const p=await board.preview('p');await board.enableSummary('p','m',p.token,['codex:latest']);text='新对话';await board.updateEnabled();await board.updateEnabled();assert.equal(requests.length,2);assert.match(JSON.stringify(requests[1]),/新对话/);}
  finally{globalThis.fetch=previousFetch;}
 });
+
+test('summary rejects truncated model responses instead of saving partial results',async()=>{
+ const state=new Map<string,string>();const oldFetch=globalThis.fetch;let maxTokens=0;let thinking:any;
+ const service:any={store:{getKV:(k:string)=>state.get(k)??null,setKV:(k:string,v:string)=>state.set(k,v)},modelCatalog:{availableProfiles:()=>[{id:'m',providerId:'p',model:'glm-5.3-flash'}]},credentials:{resolve:()=>({base:{ANTHROPIC_BASE_URL:'https://open.bigmodel.cn/v1'},secret:{ANTHROPIC_API_KEY:'fake'}})}};
+ const board=new ProjectBoard(service);(board as any).facts=async()=>({sources:[{id:'a',label:'A',text:'项目资料'}]});
+ globalThis.fetch=async(_url:any,options:any)=>{const body=JSON.parse(options.body);maxTokens=body.max_tokens;thinking=body.thinking;return {ok:true,json:async()=>({stop_reason:'max_tokens',content:[{type:'text',text:'尚未说完'}]})} as any;};
+ try{const p=await board.preview('p');await assert.rejects(board.enableSummary('p','m',p.token,['a']),/截断/);assert.equal(maxTokens,2048);assert.deepEqual(thinking,{type:'disabled'});assert.equal(state.has('projectBoard.v1'),false);}
+ finally{globalThis.fetch=oldFetch;}
+});
