@@ -39,6 +39,7 @@ test('summary requires the preview token and sends only selected sources to the 
   await assert.rejects(board.enableSummary('project','m','invalid',['a']),/预览已失效/);
   const preview=await board.preview('project');await board.enableSummary('project','m',preview.token,['a']);
   const sent=JSON.stringify(requests[0]);assert.match(sent,/允许的内容/);assert.doesNotMatch(sent,/不发送的内容/);
+  assert.match(requests[0].system,/当前阶段/);assert.match(requests[0].system,/当前进展/);assert.match(requests[0].system,/下一步/);assert.match(requests[0].system,/未核实不等于未发生/);
   assert.deepEqual(JSON.parse(state.get('projectBoard.v1')!).summaries.project.sourceIds,['a']);
   await assert.rejects(board.enableSummary('project','m',preview.token,['a']),/预览已失效/);
   board.disableSummary('project');assert.equal(JSON.parse(state.get('projectBoard.v1')!).summaries.project,undefined);
