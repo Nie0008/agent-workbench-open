@@ -115,7 +115,7 @@ test('packaging refuses accidentally reused test artifacts with inline source ma
   } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
 });
 
-test('macOS local install verifies SHA, handles quoted paths, keeps backups and never auto-imports without TTY', { skip: process.platform !== 'darwin' }, async () => {
+test('macOS local install verifies SHA, handles quoted paths, removes replaced versions and never auto-imports without TTY', { skip: process.platform !== 'darwin' }, async () => {
   const f = fixture('darwin', process.arch);
   try {
     const { packagePlatform } = await packager;
@@ -137,10 +137,9 @@ test('macOS local install verifies SHA, handles quoted paths, keeps backups and 
     write(apps, 'Agent Workbench.app/old-only.txt', 'preserve old version');
     const second = run();
     assert.equal(second.status, 0, second.stdout + second.stderr);
-    const oldApp = fs.readdirSync(apps).find(name => name.startsWith('Agent Workbench.app.backup-'))!;
-    assert.equal(fs.readFileSync(path.join(apps, oldApp, 'old-only.txt'), 'utf8'), 'preserve old version');
-    assert.equal(fs.readdirSync(bin).some(name => name.startsWith('workbench.backup-')), true);
-    assert.equal(fs.readdirSync(bin).some(name => name.startsWith('agent-workbench.backup-')), true);
+    assert.equal(fs.existsSync(path.join(apps, 'Agent Workbench.app/old-only.txt')), false);
+    assert.equal(fs.readdirSync(apps).some(name => name.startsWith('Agent Workbench.app.backup-')), false);
+    assert.equal(fs.readdirSync(bin).some(name => /^(workbench|agent-workbench)\.backup-/.test(name)), false);
     fs.writeFileSync(result.checksum, '0'.repeat(64) + '  fixture.zip\n');
     const rejected = run();
     assert.notEqual(rejected.status, 0);
@@ -181,12 +180,12 @@ test('macOS double-click update reuses one installed path, clears preview flags 
       'unset', 'unset', 'unset', path.join(target, 'Contents/Resources/app/dist/main/cli.js'), 'setup', '--noninteractive',
     ]);
     assert.equal(fs.readFileSync(opened, 'utf8').trim(), target);
-    write(target, 'old-only.txt', 'keep rollback copy');
+    write(target, 'old-only.txt', 'remove after successful update');
     const second = run();
     assert.equal(second.status, 0, second.stdout + second.stderr);
     assert.equal(fs.readFileSync(opened, 'utf8').trim(), target);
-    const backup = fs.readdirSync(apps).find(name => name.startsWith('Agent Workbench.app.backup-'))!;
-    assert.equal(fs.readFileSync(path.join(apps, backup, 'old-only.txt'), 'utf8'), 'keep rollback copy');
+    assert.equal(fs.existsSync(path.join(target, 'old-only.txt')), false);
+    assert.equal(fs.readdirSync(apps).some(name => name.startsWith('Agent Workbench.app.backup-')), false);
     assert.equal(fs.readFileSync(path.join(f.root, 'saved-data/workbench.db'), 'utf8'), 'keep existing user history');
     fs.unlinkSync(path.join(f.root, 'build-seen'));
     write(f.root, 'test-bin/ps', '#!/bin/sh\nprintf "%s/Agent Workbench.app/Contents/MacOS/Electron\\n" "$WORKBENCH_APPLICATIONS_DIR"\n', 0o755);
@@ -224,7 +223,7 @@ test('macOS installation refuses a running target and leaves it and its tasks al
   }
 });
 
-test('Windows install verifies SHA, backs up an idle version and refuses its running process', { skip: process.platform !== 'win32' }, async () => {
+test('Windows install verifies SHA, removes replaced versions and refuses its running process', { skip: process.platform !== 'win32' }, async () => {
   const f = fixture('win32', 'x64');
   let child: ReturnType<typeof spawn> | undefined;
   try {
@@ -244,8 +243,8 @@ test('Windows install verifies SHA, backs up an idle version and refuses its run
     write(installRoot, 'app/old-only.txt', 'preserve idle version');
     const second = run();
     assert.equal(second.status, 0, second.stdout + second.stderr);
-    const backup = fs.readdirSync(installRoot).find(name => name.startsWith('app.backup-'))!;
-    assert.equal(fs.readFileSync(path.join(installRoot, backup, 'old-only.txt'), 'utf8'), 'preserve idle version');
+    assert.equal(fs.existsSync(path.join(installRoot, 'app/old-only.txt')), false);
+    assert.equal(fs.readdirSync(installRoot).some(name => /^(app|bin)\.backup-/.test(name)), false);
     const binary = path.join(installRoot, 'app/electron.exe');
     child = spawn(binary, [path.join(installRoot, 'app/resources/app/dist/main/cli.js')],
       { env: { ...env, WORKBENCH_TEST_HOLD: '1' }, stdio: 'ignore' });
@@ -282,9 +281,62 @@ test('Windows install verifies SHA, backs up an idle version and refuses its run
   }
 });
 
+test('macOS failed launcher checks restore independently existing application and commands', { skip: process.platform !== 'darwin' }, async () => {
+  const f = fixture('darwin', process.arch);
+  try {
+    write(f.runtime, 'Electron.app/Contents/MacOS/Electron', '#!/bin/sh\nexit 19\n', 0o755);
+    const { packagePlatform } = await packager;
+    const result = await packagePlatform({ root: f.root, electronDir: f.runtime, arch: process.arch });
+    for (const previous of ['both', 'app-only', 'commands-only', 'neither']) {
+      const apps = path.join(f.root, previous, 'Applications'), bin = path.join(f.root, previous, 'bin');
+      const hadApp = previous === 'both' || previous === 'app-only';
+      const hadCommands = previous === 'both' || previous === 'commands-only';
+      if (hadApp) write(apps, 'Agent Workbench.app/old-only.txt', 'previous app');
+      if (hadCommands) { write(bin, 'workbench', 'previous command'); write(bin, 'agent-workbench', 'previous dispatch'); }
+      const run = spawnSync('sh', [path.join(repository, 'scripts/install.sh'), '--archive', result.zip, '--noninteractive'], {
+        encoding: 'utf8', env: { ...process.env, WORKBENCH_APPLICATIONS_DIR: apps, WORKBENCH_BIN_DIR: bin },
+      });
+      assert.notEqual(run.status, 0, run.stdout + run.stderr);
+      assert.match(run.stderr, /Installed command check failed/);
+      assert.equal(fs.existsSync(path.join(apps, 'Agent Workbench.app')), hadApp);
+      if (hadApp) assert.equal(fs.readFileSync(path.join(apps, 'Agent Workbench.app/old-only.txt'), 'utf8'), 'previous app');
+      assert.equal(fs.existsSync(path.join(bin, 'workbench')), hadCommands);
+      assert.equal(fs.existsSync(path.join(bin, 'agent-workbench')), hadCommands);
+      if (hadCommands) {
+        assert.equal(fs.readFileSync(path.join(bin, 'workbench'), 'utf8'), 'previous command');
+        assert.equal(fs.readFileSync(path.join(bin, 'agent-workbench'), 'utf8'), 'previous dispatch');
+      }
+      assert.equal(fs.readdirSync(apps).some(name => /backup-|stage/.test(name)), false);
+      assert.equal(fs.readdirSync(bin).some(name => /backup-/.test(name)), false);
+    }
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test('Windows failed launcher checks restore the previous application and command directory', { skip: process.platform !== 'win32' }, async () => {
+  const f = fixture('win32', 'x64');
+  try {
+    fs.copyFileSync(process.execPath, path.join(f.runtime, 'electron.exe'));
+    write(f.root, 'dist/main/cli.js', 'process.exit(19);');
+    const { packagePlatform } = await packager;
+    const result = await packagePlatform({ root: f.root, electronDir: f.runtime, platform: 'win32', arch: 'x64' });
+    const installRoot = path.join(f.root, 'installed');
+    write(installRoot, 'app/old-only.txt', 'previous app');
+    write(installRoot, 'bin/workbench.cmd', 'previous command');
+    const run = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+      path.join(repository, 'scripts/install.ps1'), '-Archive', result.zip, '-InstallRoot', installRoot, '-NoPath'], { encoding: 'utf8' });
+    assert.notEqual(run.status, 0, run.stdout + run.stderr);
+    assert.match(run.stdout + run.stderr, /Installed command check failed/);
+    assert.equal(fs.readFileSync(path.join(installRoot, 'app/old-only.txt'), 'utf8'), 'previous app');
+    assert.equal(fs.readFileSync(path.join(installRoot, 'bin/workbench.cmd'), 'utf8'), 'previous command');
+    assert.equal(fs.readdirSync(installRoot).some(name => /backup-|^\.stage-/.test(name)), false);
+  } finally { fs.rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test('Windows install rolls back new commands after a PATH write failure and restores independent backups', { skip: process.platform !== 'win32' }, async () => {
   const f = fixture('win32', 'x64');
   try {
+    fs.copyFileSync(process.execPath, path.join(f.runtime, 'electron.exe'));
+    write(f.root, 'dist/main/cli.js', 'process.exit(0);');
     const { packagePlatform } = await packager;
     const result = await packagePlatform({ root: f.root, electronDir: f.runtime, platform: 'win32', arch: 'x64' });
     // Inject failure only at the registry write; execute the actual move/rollback code.

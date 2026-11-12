@@ -130,11 +130,15 @@ mv "$stage/workbench" "$command_path"
 installed_command=1
 mv "$stage/agent-workbench" "$dispatch_path"
 installed_dispatch=1
+# Keep rollback copies until both installed launchers can start the new runtime.
+"$command_path" --help > "$tmp/command-check" || fail 'Installed command check failed; restoring the previous version.'
+"$dispatch_path" --help > "$tmp/dispatch-check" || fail 'Installed dispatch check failed; restoring the previous version.'
 committed=1
+[ -z "$backup_app" ] || rm -rf "$backup_app"
+[ -z "$backup_command" ] || rm -f "$backup_command"
+[ -z "$backup_dispatch" ] || rm -f "$backup_dispatch"
 printf 'Installed: %s\nCommand: %s\nDispatch: %s\n' "$app" "$command_path" "$dispatch_path"
-[ -z "$backup_app" ] || printf 'Previous app retained: %s\n' "$backup_app"
-[ -z "$backup_command" ] || printf 'Previous command retained: %s\n' "$backup_command"
-[ -z "$backup_dispatch" ] || printf 'Previous dispatch command retained: %s\n' "$backup_dispatch"
+printf '%s\n' 'Previous application and launcher copies removed after successful checks; user data retained.'
 case :$PATH: in *:"$bin":*) ;; *) printf 'For this shell: export PATH="%s:$PATH"\n' "$bin" ;; esac
 if [ "$noninteractive" -eq 1 ] || [ ! -t 0 ] || [ ! -t 1 ]; then
   "$command_path" setup --noninteractive

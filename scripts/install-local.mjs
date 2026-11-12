@@ -23,7 +23,7 @@ try {
   const bundle = JSON.parse(execFileSync(process.execPath, [path.join(root, 'scripts/package-platform.mjs')], { cwd: root, env, encoding: 'utf8' }));
   execFileSync('sh', [path.join(root, 'scripts/install.sh'), '--archive', bundle.zip, '--noninteractive'], { cwd: root, env, stdio: 'inherit' });
   execFileSync('open', [target], { env, stdio: 'inherit' });
-  console.log('已更新同一位置的 Agent Workbench，原应用保留回退备份。');
+  console.log('已更新同一位置的 Agent Workbench；自检通过后已清理旧应用和旧命令，任务与配置保留。');
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;

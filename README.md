@@ -30,9 +30,9 @@ sh install.sh --archive /absolute/path/agent-workbench-0.4.0-darwin-arm64.zip
 .\install.ps1 -Archive C:\Downloads\agent-workbench-0.4.0-win32-x64.zip
 ```
 
-安装器先校验 SHA-256，保留已有应用和命令的备份；目标应用正在运行时拒绝替换。它不安装 DSH 或其他 Agent。安装后扫描本机 Agent 和模型配置，询问是否导入；非交互安装仅显示发现项，不导入。macOS 首次打开未签名应用时，可按系统提示右键「打开」。
+安装器先校验 SHA-256，安装过程中保留旧应用和旧命令用于回滚；新命令自检通过后自动清理本次替换的旧版副本，失败则恢复旧版。项目、任务历史、模型配置和数据目录保留。目标应用正在运行时拒绝替换。它不安装 DSH 或其他 Agent。安装后扫描本机 Agent 和模型配置，询问是否导入；非交互安装仅显示发现项，不导入。macOS 首次打开未签名应用时，可按系统提示右键「打开」。
 
-macOS 本机源码更新：先正常退出正式版，再双击仓库根目录的 [安装或更新.command](安装或更新.command)，也可运行 `npm run install:local`。入口会构建、校验并覆盖 `~/Applications/Agent Workbench.app`，然后打开这一套正式版；原应用保留备份，任务历史和模型配置继续使用正式版默认数据目录 `~/Library/Application Support/Agent Workbench`。正式版仍在运行时会停止更新，不自动中断任务，也不会另开预览实例。预览数据会保留，不自动合并到正式版；使用自定义数据目录的实例请沿用对应的安装与启动方式。
+macOS 本机源码更新：先正常退出正式版，再双击仓库根目录的 [安装或更新.command](安装或更新.command)，也可运行 `npm run install:local`。入口会构建、校验并覆盖 `~/Applications/Agent Workbench.app`，自检成功后清理旧版并打开正式版；任务历史和模型配置继续使用默认数据目录 `~/Library/Application Support/Agent Workbench`。正式版仍在运行时会停止更新，不自动中断任务，也不会另开预览实例。预览数据会保留，不自动合并到正式版；使用自定义数据目录的实例请沿用对应的安装与启动方式。
 
 ```sh
 workbench scan --json

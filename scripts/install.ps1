@@ -149,6 +149,10 @@ try {
   $installed = $true
   Move-Item -LiteralPath (Join-Path $stage 'bin') -Destination $bin
   $binInstalled = $true
+  & (Join-Path $bin 'workbench.cmd') --help | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Installed command check failed; restoring the previous version.' }
+  & (Join-Path $bin 'agent-workbench.cmd') --help | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'Installed dispatch check failed; restoring the previous version.' }
   if (-not $NoPath) {
     $userPath = [string][Environment]::GetEnvironmentVariable('Path', 'User')
     if (-not (($userPath -split ';') | Where-Object { $_.TrimEnd('\') -ieq $bin.TrimEnd('\') })) {
@@ -157,9 +161,10 @@ try {
   }
   if (-not (($env:Path -split ';') -contains $bin)) { $env:Path = "$bin;$env:Path" }
   $committed = $true
+  if ($backupApp) { Remove-Item -LiteralPath $backupApp -Recurse -Force }
+  if ($backupBin) { Remove-Item -LiteralPath $backupBin -Recurse -Force }
   Write-Host "Installed: $app`nCommand: $(Join-Path $bin 'workbench.cmd')`nDispatch: $(Join-Path $bin 'agent-workbench.cmd')"
-  if ($backupApp) { Write-Host "Previous app retained: $backupApp" }
-  if ($backupBin) { Write-Host "Previous commands retained: $backupBin" }
+  Write-Host 'Previous application and launcher copies removed after successful checks; user data retained.'
   $setupArgs = @('setup')
   if ($Noninteractive -or [Console]::IsInputRedirected -or [Console]::IsOutputRedirected) { $setupArgs += '--noninteractive' }
   & (Join-Path $bin 'workbench.cmd') @setupArgs
