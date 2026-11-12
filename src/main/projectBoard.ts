@@ -9,7 +9,8 @@ import { PROJECT_TYPES, emptyConfig, emptyStage, type BoardConfig, type ProjectT
 
 const exec=promisify(execFile);
 const KEY='projectBoard.v1';
-type Summary={profileId:string;hash:string;text:string;updatedAt:string;sourceIds:string[];error?:string;stage?:string|null;type?:ProjectType|null;evidence?:string[];evidenceSources?:{id:string;label:string;text:string}[];contextHash?:string;expanded?:boolean;paused?:boolean};
+const SOURCE_RECIPE='dated-progress-v2';
+type Summary={profileId:string;hash:string;text:string;updatedAt:string;sourceIds:string[];error?:string;stage?:string|null;type?:ProjectType|null;evidence?:string[];evidenceSources?:{id:string;label:string;text:string}[];contextHash?:string;expanded?:boolean;sourceRecipe?:string;paused?:boolean};
 type Settings={links:Record<string,string>;summaries:Record<string,Summary>;configs:Record<string,BoardConfig>;versionSummaries:Record<string,Record<string,Summary>>};
 type BoardProject={id:string;name:string;rootPath:string;workbenchId:string|null;threads:CodexThread[];tasks:any[];updatedAt:number};
 const keyPath=(p:string)=>{try{return fs.realpathSync(p);}catch{return path.resolve(p);}};
@@ -46,8 +47,10 @@ function redact(text:string):string {
 }
 function documentExcerpt(text:string):string {
   const lines=text.split('\n');
-  const progress=lines.find(line=>/本轮开发|后续开发|当前进展/.test(line));
-  const testing=lines.filter(line=>/HTTP.*(集成|回归)|(集成|回归).*HTTP/.test(line)).at(-1)??lines.find(line=>/(测试|验证|回归).*(通过|失败|跳过)/.test(line));
+  const dated=lines.map((line,index)=>({line,index,match:line.match(/^\s*(\d{4})[-/](\d{1,2})[-/](\d{1,2})\s+/)})).filter(x=>x.match&&/开发|进展|范围|映射|同步|实现|完成|联调|测试/.test(x.line)).sort((a,b)=>Date.parse(`${b.match![1]}-${b.match![2].padStart(2,'0')}-${b.match![3].padStart(2,'0')}`)-Date.parse(`${a.match![1]}-${a.match![2].padStart(2,'0')}-${a.match![3].padStart(2,'0')}`)||b.index-a.index);
+  const latest=dated[0],progress=latest?.line??lines.find(line=>/本轮开发|后续开发|当前进展/.test(line));
+  const following=latest?lines.slice(latest.index+1).find(line=>line.trim()):undefined;
+  const testing=following&&!/^\s*(#|\d{4}[-/])/.test(following)&&/测试|验证|回归/.test(following)?following:lines.filter(line=>/HTTP.*(集成|回归)|(集成|回归).*HTTP/.test(line)).at(-1)??lines.find(line=>/(测试|验证|回归).*(通过|失败|跳过)/.test(line));
   const next=text.search(/^#{1,4}\s*下一步/m);
   return [`开头摘录：\n${text.slice(0,550)}`,progress?`进展摘录：\n${progress.slice(0,350)}`:'',testing?`验证摘录：\n${testing.slice(0,500)}`:'',next>=0?`下一步摘录：\n${text.slice(next,next+300)}`:''].filter(Boolean).join('\n\n').slice(0,1800);
 }
@@ -192,7 +195,7 @@ export class ProjectBoard {
     if((this.revisions.get(id)??0)!==revision)throw new Error('摘要设置已更改');
     const s=this.settings();const config=this.config(s,id),state=this.scope(config,versionId),previous=this.summary(s,id,versionId);
     if(structured&&state.mode==='auto'&&previous?.stage&&previous.stage!==stage){state.history.push({stage:previous.stage,at:previous.updatedAt,source:'ai'});s.configs[id]=config;}
-    const value:Summary={profileId,sourceIds:sources.map(x=>x.id),hash:sourceHash(sources),text:text.slice(0,6000),updatedAt:new Date().toISOString(),...(expanded?{expanded:true}:{}),...(structured?{stage,type,evidence,evidenceSources:sources.filter(x=>evidence.includes(x.id)),contextHash:sourceHash(sources.filter(x=>x.id==='context:settings')),...(!evidence.length?{error:'摘要未提供可追溯依据，请核对'}:{})}:{})};
+    const value:Summary={profileId,sourceIds:sources.map(x=>x.id),hash:sourceHash(sources),text:text.slice(0,6000),updatedAt:new Date().toISOString(),...(expanded?{expanded:true,sourceRecipe:SOURCE_RECIPE}:{}),...(structured?{stage,type,evidence,evidenceSources:sources.filter(x=>evidence.includes(x.id)),contextHash:sourceHash(sources.filter(x=>x.id==='context:settings')),...(!evidence.length?{error:'摘要未提供可追溯依据，请核对'}:{})}:{})};
     this.setSummary(s,id,versionId,value);this.save(s);return value;
   }
   async preview(id:string,versionId:string|null=null){const revision=this.revisions.get(id)??0;const config=this.config(this.settings(),id);this.scope(config,versionId);const facts=await this.facts(id,false,true);if(revision!==(this.revisions.get(id)??0))throw new Error('项目设置已变化，请重新预览');const sources=facts.sources.filter(s=>!(s as any).unavailable);const unavailable=facts.sources.filter(s=>(s as any).unavailable).map(s=>s.label);if(!sources.length)throw new Error('没有可用于摘要的来源');sources.unshift(this.context(config,versionId));this.previews.clear();const token=crypto.randomUUID();this.previews.set(token,{id,versionId,revision,sources});return {token,versionId,sources,unavailable};}
@@ -202,6 +205,7 @@ export class ProjectBoard {
     const initial=this.settings();const entries:[string,string|null,Summary][]=[...Object.entries(initial.summaries).map(([id,s]):[string,string|null,Summary]=>[id,null,s]),...Object.entries(initial.versionSummaries).flatMap(([id,versions])=>Object.entries(versions).map(([v,s]):[string,string|null,Summary]=>[id,v,s]))];
     if(this.updating || !entries.length)return;this.updating=true;try{await this.refreshCodex();for(const [id,versionId,summary] of entries){
       try{const revision=this.revisions.get(id)??0;const config=this.config(this.settings(),id);if(summary.paused || (versionId && config.versions.some(v=>v.id===versionId&&v.archived)))continue;
+        if(summary.expanded&&summary.sourceRecipe!==SOURCE_RECIPE){const currentSettings=this.settings(),current=this.summary(currentSettings,id,versionId);if(current&&current.updatedAt===summary.updatedAt&&current.hash===summary.hash){current.paused=true;current.error='摘要来源摘录规则已变化，请重新预览';this.save(currentSettings);}continue;}
         const structured=!!summary.contextHash;const data=await this.facts(id,summary.sourceIds?.includes('git'),!!summary.expanded);if(revision!==(this.revisions.get(id)??0))throw new Error('项目设置已变化，请重新预览');if(summary.sourceIds?.includes('git') && data.git?.remoteError)throw new Error('远端核对失败');
         const available=structured?[this.context(config,versionId),...data.sources]:data.sources;const sources=available.filter(source=>summary.sourceIds?.includes(source.id));
         if(structured&&sourceHash(sources.filter(x=>x.id==='context:settings'))!==summary.contextHash)throw new Error('项目设置已变化，请重新预览');

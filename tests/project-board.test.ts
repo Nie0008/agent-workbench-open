@@ -145,6 +145,20 @@ test('expanded document preview includes later test evidence and reveals exactly
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
 
+test('document preview selects the most recent dated progress and its corresponding validation',async()=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'wb-board-latest-'));fs.mkdirSync(path.join(dir,'设计文档'));
+ try{fs.writeFileSync(path.join(dir,'设计文档','开发实施计划.md'),'# 计划\n'+('背景材料。'.repeat(400))+'\n2026-11-11 本轮开发：旧进展。\n\n2026-11-12 中台范围与专业映射：最新进展。\n\n隔离验证：83 通过，4 跳过。\n\n## 下一步\n准备真实联调。');
+  const board=new ProjectBoard({store:{getKV:()=>null}} as any);(board as any).project=async()=>({rootPath:dir,threads:[],tasks:[]});const p=await board.preview('p');const text=p.sources.find(s=>s.id==='doc:设计文档/开发实施计划.md')!.text;
+  assert.match(text,/2026-11-12 中台范围与专业映射：最新进展/);assert.match(text,/隔离验证：83 通过，4 跳过/);assert.match(text,/准备真实联调/);assert.doesNotMatch(text,/进展摘录：\n2026-11-11/);
+ }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('updated source selection rules pause old approvals before any new transmission',async()=>{
+ const state=new Map<string,string>();state.set('projectBoard.v1',JSON.stringify({links:{},summaries:{p:{profileId:'m',sourceIds:['a'],hash:'old',text:'保留的旧摘要',updatedAt:'old',expanded:true}}}));let reads=0;
+ const board=new ProjectBoard({store:{getKV:(k:string)=>state.get(k)??null,setKV:(k:string,v:string)=>state.set(k,v)}} as any);(board as any).refreshCodex=async()=>{};(board as any).facts=async()=>{reads++;return {sources:[{id:'a',label:'资料',text:'新内容'}]};};
+ await board.updateEnabled();const summary=JSON.parse(state.get('projectBoard.v1')!).summaries.p;assert.equal(reads,0);assert.equal(summary.paused,true);assert.match(summary.error,/摘录规则已变化/);assert.equal(summary.text,'保留的旧摘要');
+});
+
 test('changing approved context pauses updates until a new preview, without transmitting changed settings',async()=>{
  const state=new Map<string,string>();let calls=0;const old=globalThis.fetch;const service:any={store:{getKV:(k:string)=>state.get(k)??null,setKV:(k:string,v:string)=>state.set(k,v)},modelCatalog:{availableProfiles:()=>[{id:'m',providerId:'p',model:'fixture'}]},credentials:{resolve:()=>({base:{ANTHROPIC_BASE_URL:'https://example.invalid/v1'},secret:{ANTHROPIC_API_KEY:'fake'}})}};
  const board=new ProjectBoard(service);(board as any).project=async()=>({id:'p'});(board as any).refreshCodex=async()=>{};(board as any).facts=async()=>({sources:[{id:'a',label:'资料',text:'进展'}]});
