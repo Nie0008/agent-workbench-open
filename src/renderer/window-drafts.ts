@@ -9,7 +9,7 @@ export interface SourceDraft {
   authMode: 'api_key' | 'auth_token';
 }
 
-const modelAgentIds = new Set<ModelAgentId>(['claude-code', 'grok', 'dsh', 'zcode']);
+const modelAgentIds = new Set<ModelAgentId>(['claude-code', 'grok', 'dsh', 'zcode', 'codex']);
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
 // Rebuild only the fields used by these forms. A restored object must never carry

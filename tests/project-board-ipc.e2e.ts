@@ -18,7 +18,7 @@ let win:BrowserWindow|undefined,store:Store|undefined,service:TaskService|undefi
  const codex=path.join(root,'codex-fixture');fs.writeFileSync(codex,`#!/usr/bin/env node\nconst readline=require('node:readline');readline.createInterface({input:process.stdin}).on('line',line=>{const x=JSON.parse(line);if(!x.id)return;let result={};if(x.method==='thread/list')result={data:[],nextCursor:null};process.stdout.write(JSON.stringify({id:x.id,result})+'\\n');});`);fs.chmodSync(codex,0o755);process.env.WORKBENCH_CODEX_PATH=codex;
  await app.whenReady();store=new Store(path.join(root,'board.db'));
  const vault={isEncryptionAvailable:()=>true,encryptString:(s:string)=>Buffer.from(s),decryptString:(b:Buffer)=>b.toString()};
- const creds=new CredentialManager(path.join(root,'missing.db'),{store,vault});service=new TaskService(store,creds,()=>[]);
+ const creds=new CredentialManager(path.join(root,'missing.db'),{store,vault});service=new TaskService(store,creds,()=>[],()=>[]);
  const source=creds.saveLocalSource({name:'模拟来源',baseUrl:'https://fixture.invalid/v1',model:'fixture',apiKey:'fixture-key'});
  service.modelCatalog.save({name:'模拟模型',providerId:source.providerId,model:'fixture',agents:['claude-code']});
  service.createProject(fixture,'模拟项目');

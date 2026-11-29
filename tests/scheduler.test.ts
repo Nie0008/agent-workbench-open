@@ -342,6 +342,20 @@ test('Claude start and native resume preserve ask-all settings and permission ca
  }finally{await session.close();f.close();}
 });
 
+test('Claude adapter forwards rewritten authorized tool input to the SDK', async () => {
+ const f=fixture(); let finished!:()=>void;
+ const done=new Promise<void>(resolve=>{finished=resolve;}); let observed:any;
+ const updatedInput={command:"/bin/ls -la -- '/tmp/project'",description:'list'};
+ const session=new ClaudeCodeSession({cwd:'/tmp',model:'fixture',env:{WORKBENCH_DATA_DIR:f.dir,CLAUDE_CONFIG_DIR:path.join(f.dir,'user')},
+  canUseTool:async()=>({behavior:'allow',updatedInput}),onEvent:()=>{},onEnd:()=>finished()},async()=>({query:((request:any)=>({
+   close(){},interrupt:async()=>{},async *[Symbol.asyncIterator](){
+    observed=await request.options.canUseTool('Bash',{command:'ls -la /tmp/project'},{});
+   }
+  })) as any}));
+ try { session.start(); await done; assert.deepEqual(observed,{behavior:'allow',updatedInput}); }
+ finally { await session.close(); f.close(); }
+});
+
 test('Claude Skill mount refuses existing paths and keeps different config roots separate',()=>{
  const f=fixture();try{
   const env={WORKBENCH_DATA_DIR:f.dir,CLAUDE_CONFIG_DIR:path.join(f.dir,'user-a')};

@@ -118,7 +118,7 @@ export interface ProviderInfo {
   importedFromCcSwitchId?: string;
 }
 
-export type ModelAgentId = 'claude-code' | 'grok' | 'dsh' | 'zcode';
+export type ModelAgentId = 'claude-code' | 'grok' | 'dsh' | 'zcode' | 'codex';
 export interface ModelProfile {
   id: string;
   name: string;
@@ -150,12 +150,13 @@ export type AdapterEvent =
 export interface PermissionOutcome {
   behavior: 'allow' | 'deny';
   message?: string;
+  updatedInput?: Record<string, unknown>;
 }
 
 // 适配器能拿到的原生调用上下文：同一原生工具调用的协议重试共享同一 toolUseId。
 // 统一策略据此把"同一次调用的重试"与"文本相同的新调用"区分开。
 export interface PermissionContext {
-  toolUseId?: string;   // 原生工具调用 ID（Claude toolUseID / ZCode·DSH·Grok toolCallId）
+  toolUseId?: string;   // 原生工具调用 ID（Claude toolUseID / ZCode·DSH·Grok toolCallId / Codex itemId）
   requestId?: string;   // 执行器协议层的请求 ID（如 Claude control request_id）
 }
 

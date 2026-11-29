@@ -61,7 +61,7 @@ function createWindow() {
   return win;
 }
 
-const gotLock = process.env.WORKBENCH_SKIP_LOCK === '1' ? true : app.requestSingleInstanceLock();
+const gotLock = process.env.WORKBENCH_SKIP_LOCK === '1' ? true : app.requestSingleInstanceLock({ startHidden: process.env.WORKBENCH_START_HIDDEN === '1' });
 if (!gotLock) {
   app.quit();
 } else {
@@ -91,7 +91,8 @@ if (!gotLock) {
     app.commandLine.appendSwitch('disable-gpu');
     app.commandLine.appendSwitch('disable-gpu-compositing');
   }
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, _argv, _cwd, additionalData) => {
+    if (additionalData?.startHidden === true) return;
     void desktop?.show().catch((error) => log(`[win] ${String(error)}`));
   });
 
@@ -138,7 +139,7 @@ if (!gotLock) {
     //  - 每条"新逻辑待授权"发一次系统通知（协议重试在 TaskService 内去重，不会重复提醒）；
     //  - 点击通知 / 菜单栏"待授权"项 → 打开工作台并定位任务，在界面内批准/拒绝；
     //  - 托盘计数由事件流（服务端事实）驱动，界面重启后计数自动恢复。
-    const agentNames: Record<string, string> = { 'claude-code': 'Claude Code', grok: 'Grok Build', dsh: 'DSH', zcode: 'ZCode' };
+    const agentNames: Record<string, string> = { 'claude-code': 'Claude Code', grok: 'Grok Build', dsh: 'DSH', zcode: 'ZCode', codex: 'Codex' };
     taskService.permissionNotifier = (info) => {
       const refresh = () => desktop?.setPendingCount(taskService.pendingPermissionCount);
       refresh();

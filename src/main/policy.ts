@@ -85,6 +85,7 @@ export function isInsideDir(root: string, target: string): boolean {
 export interface BashClassification {
   decision: PolicyDecision;
   command: string;
+  rewrittenCommand?: string;
 }
 
 // 自由形式 Bash 会做通配符展开、选项解释、PATH 查找，还可能运行 Git 配置中的外部程序。
@@ -92,10 +93,48 @@ export interface BashClassification {
 const LITERAL_FILE_COMMAND = /^(\/bin\/cat --|\/usr\/bin\/shasum -a 256 --) ([A-Za-z0-9._/-]+)$/;
 const SENSITIVE_NAME = /(^|\/)(?:credentials?(?:[./]|$)|secrets?(?:[./]|$)|id_(?:rsa|ed25519|ecdsa|dsa)(?:[./]|$))|\.(?:pem|key|p12|pfx)$/i;
 
+// 接受有限的字面 ls 参数，再替换为固定程序和物理路径。不能依赖 shell 的 PATH、展开或转义。
+function safeProjectListing(command: string, cwd: string): string | undefined {
+  if (process.platform === 'win32' || /[$`\\;&|<>\r\n\0*?\[\]{}()~#!]/u.test(command)) return;
+  const tokens: string[] = [];
+  const token = /\s*(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s"']+))/gy;
+  let pos = 0;
+  while (pos < command.length) {
+    token.lastIndex = pos;
+    const match = token.exec(command);
+    if (!match) return;
+    tokens.push(match[1] ?? match[2] ?? match[3]);
+    pos = token.lastIndex;
+    if (pos < command.length && !/[ \t]/.test(command[pos])) return;
+  }
+  if (!['ls', '/bin/ls'].includes(tokens.shift() ?? '')) return;
+  let option = '';
+  if (['-l', '-a', '-la', '-al'].includes(tokens[0])) option = tokens.shift()!;
+  if (tokens[0] === '--') tokens.shift();
+  if (!tokens.length || tokens.length > 16 || tokens.some((t) => !t || t.startsWith('-'))) return;
+  const roots: string[] = [];
+  try {
+    const root = fs.realpathSync(cwd);
+    for (const target of tokens) {
+      const real = fs.realpathSync(path.resolve(cwd, target));
+      const rel = path.relative(root, real);
+      if (rel.startsWith('..') || path.isAbsolute(rel) || SENSITIVE_NAME.test(rel)
+          || rel.split(path.sep).some((part) => part.startsWith('.'))) return;
+      const stat = fs.statSync(real);
+      if (!stat.isFile() && !stat.isDirectory()) return;
+      roots.push(real);
+    }
+  } catch { return; }
+  const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+  return ['/bin/ls', option, '--', ...roots.map(quote)].filter(Boolean).join(' ');
+}
+
 export function classifyBashInput(input: any, cwd: string): BashClassification {
   const command = typeof input?.command === 'string' ? input.command : '';
   if (input?.dangerouslyDisableSandbox !== undefined && input.dangerouslyDisableSandbox !== false)
     return { command, decision: { kind: 'ask', reason: 'Bash 请求绕过执行器沙箱，不属于任务只读自动放行范围' } };
+  const rewrittenCommand = safeProjectListing(command, cwd);
+  if (rewrittenCommand) return { command, rewrittenCommand, decision: { kind: 'allow', rule: '固定系统程序列出项目内路径' } };
   const matched = LITERAL_FILE_COMMAND.exec(command);
   if (!matched || matched[0] !== command) {
     return { command, decision: { kind: 'ask', reason: '自由形式 Bash 无法证明操作仅限项目内读取；请使用项目读取工具或逐条确认' } };

@@ -49,6 +49,8 @@ Windows 的 `workbench.cmd` 供命令行使用。`connect` 为 MCP 注册实际�
 
 ### Codex
 
+Codex 同时可作为主控和任务执行器。执行器使用本机 `~/.codex/config.toml` 中的模型元数据（`codex-config:` 来源），认证保留在 Codex CLI 会话内，工作台不读取 `auth.json` 或 API key。
+
 原生 stdio 注册命令是：
 
 ```sh

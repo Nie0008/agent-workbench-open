@@ -23,12 +23,15 @@ test('Workbench catalog shares configured models across local agents and rejects
   const configured: ProviderInfo = { providerId: 'grok-config:grok-4.6:0123456789abcdef',
     name: 'Grok 配置 grok-4.6', baseUrl: '', model: 'grok-4.6', isCurrent: false };
   let configuredProviders = [configured];
-  const service = new TaskService(store, new CredentialManager(cc, { ttlMs: 0 }), () => configuredProviders);
+  const codexConfigured: ProviderInfo = { providerId: 'codex-config:gpt-5.1:0123456789abcdef',
+    name: 'Codex 配置 gpt-5.1', baseUrl: '', model: 'gpt-5.1', isCurrent: false };
+  let codexProviders = [codexConfigured];
+  const service = new TaskService(store, new CredentialManager(cc, { ttlMs: 0 }), () => configuredProviders, () => codexProviders);
   service.importModelProfiles(); // Explicit synthetic setup.
   try {
     const project = service.createProject(root);
     const ids = service.adapters().map((adapter) => adapter.id);
-    for (const agentId of ['claude-code', 'grok', 'dsh', 'zcode']) assert.ok(ids.includes(agentId), `${agentId} missing`);
+    for (const agentId of ['claude-code', 'grok', 'dsh', 'zcode', 'codex']) assert.ok(ids.includes(agentId), `${agentId} missing`);
     for (const agentId of ['grok', 'dsh', 'zcode']) {
       const session = service.createMainSession({ projectId: project.id, title: agentId, agentId, providerId: 'good' });
       assert.equal((service as any).adapterFor(session).id, agentId);
@@ -61,6 +64,22 @@ test('Workbench catalog shares configured models across local agents and rejects
     assert.ok(combos.some((combo) => combo.agentId === 'grok' && combo.providerId === configured.providerId && combo.model === configured.model));
     assert.equal(combos.some((combo) => combo.agentId === 'dsh' && combo.providerId === 'grok-super-oauth'), false);
     assert.equal(combos.some((combo) => combo.agentId === 'dsh' && combo.providerId === configured.providerId), false);
+    assert.throws(() => service.createMainSession({ projectId: project.id, title: 'codex glm',
+      agentId: 'codex', providerId: 'good' }), /组合无效|Codex/);
+    assert.throws(() => service.createMainSession({ projectId: project.id, title: 'codex super',
+      agentId: 'codex', providerId: 'grok-super-oauth', model: 'grok-4.7' }), /组合无效|不可用|Codex/);
+    assert.throws(() => service.saveModelProfile({ name: 'Codex on GLM', providerId: 'good',
+      model: 'fixture-model', agents: ['codex'] }), /Codex 仅能使用 Codex 原生配置/);
+    const nativeCodex = service.createMainSession({ projectId: project.id, title: 'Codex native',
+      agentId: 'codex', providerId: codexConfigured.providerId, model: 'gpt-5.1' });
+    assert.equal((service as any).adapterFor(nativeCodex).id, 'codex');
+    assert.equal(service.resolveSessionProvider(nativeCodex.id).ok, true);
+    assert.equal((service as any).buildEnv(nativeCodex).ANTHROPIC_AUTH_TOKEN, undefined);
+    assert.equal((service as any).buildEnv(nativeCodex).OPENAI_API_KEY, undefined);
+    assert.ok((service as any).buildEnv(nativeCodex).CODEX_HOME);
+    assert.ok(combos.some((combo) => combo.agentId === 'codex' && combo.providerId === codexConfigured.providerId));
+    assert.equal(combos.some((combo) => combo.agentId === 'dsh' && combo.providerId === codexConfigured.providerId), false);
+    assert.equal(combos.some((combo) => combo.agentId === 'codex' && combo.providerId === 'good'), false);
     const custom = service.createMainSession({ projectId: project.id, title: 'configured model',
       agentId: 'grok', providerId: configured.providerId, model: configured.model });
     assert.equal(service.resolveSessionProvider(custom.id).ok, true);

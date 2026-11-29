@@ -90,7 +90,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        agentId:{type:'string',enum:['claude-code','grok','dsh','zcode']}, model:{type:'string'}, providerId:{type:'string'},
+        agentId:{type:'string',enum:['claude-code','codex','dsh','grok','zcode']}, model:{type:'string'}, providerId:{type:'string'},
         background:{type:'string',maxLength:20000}, clientRequestId:{type:'string',maxLength:200},
         projectId: { type: 'string' },
         title: { type: 'string' },

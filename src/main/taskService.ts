@@ -8,13 +8,15 @@ import { MemoryService, MEMORY_CONTEXT_HEADER, type MemoryEntryInput, type Memor
 import { TaskWaiter, type WatchTarget } from './scheduler';
 import { CredentialManager, type LocalSourceInput } from './credentials';
 import { ClaudeCodeAdapter } from './adapters/claude';
+import { CodexAdapter } from './adapters/codex';
 import { DshAdapter } from './adapters/dsh';
 import { GrokAdapter } from './adapters/grok';
 import { ZCodeAdapter } from './adapters/zcode';
-import { ModelCatalog, AGENT_IDS, type ModelProfileInput } from './modelCatalog';
+import { ModelCatalog, AGENT_IDS, CC_SWITCH_AGENTS, type ModelProfileInput } from './modelCatalog';
 import { discoverConfiguration } from './configDiscovery';
 import { GROK_SUPER_MODEL, GROK_SUPER_PROVIDER, GROK_SUPER_PROVIDER_ID,
   isGrokConfigProviderId, listGrokConfigProviders, grokSuperConfigAvailable, grokNativeEnv } from './grok-models';
+import { isCodexConfigProviderId, listCodexConfigProviders, codexNativeEnv } from './codex-models';
 import { MockAdapter, MockScript } from './adapters/mock';
 import type { AgentAdapter, AgentSessionHandle, AgentSessionOpts } from './adapters/types';
 import type { WorkbenchEvent, SessionRow, TaskScope, FileChangeInfo, SessionStatus, TaskUsageSummary, UsageField, UsageFieldCoverage, ProviderInfo, ModelProfile, MemoryKind, MemoryStatus, PermissionContext } from '../shared/types';
@@ -55,7 +57,7 @@ const FILE_WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 const FILE_READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS']);
 const NETWORK_TOOLS = new Set(['WebFetch', 'WebSearch', 'web_search']);
 const BOOKKEEPING_TOOLS = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TodoRead']);
-const EXTERNAL_AGENTS = new Set(['grok', 'dsh', 'zcode']);
+const EXTERNAL_AGENTS = new Set(['grok', 'dsh', 'zcode', 'codex']);
 
 // 逻辑待授权记录：同一原生工具调用（callKey）的协议重试共用一条记录与决定。
 interface PendingPermission {
@@ -127,9 +129,11 @@ export class TaskService {
   readonly memory: MemoryService;
   constructor(public store: Store, public credentials: CredentialManager,
     private readonly grokModelProviderList: (refresh?: boolean) => ProviderInfo[] =
-      (refresh) => listGrokConfigProviders({ refresh })) {
+      (refresh) => listGrokConfigProviders({ refresh }),
+    private readonly codexModelProviderList: () => ProviderInfo[] = () => listCodexConfigProviders()) {
     this.waiter = new TaskWaiter(store);
-    this.modelCatalog = new ModelCatalog(store, credentials, () => this.grokModelProviderList());
+    this.modelCatalog = new ModelCatalog(store, credentials, () => this.grokModelProviderList(),
+      () => this.codexModelProviderList());
     this.memory = new MemoryService(store);
   }
   waitTaskEvents(targets: WatchTarget[], timeoutMs?: number, signal?: AbortSignal) { return this.waiter.wait(targets, timeoutMs, signal); }
@@ -179,7 +183,7 @@ export class TaskService {
   registerMockScript(name: string, script: MockScript) { this.mockScripts.set(name, script); }
 
   adapters(): AgentAdapter[] {
-    const list: AgentAdapter[] = [new ClaudeCodeAdapter(), new GrokAdapter(), new DshAdapter(), new ZCodeAdapter()];
+    const list: AgentAdapter[] = [new ClaudeCodeAdapter(), new GrokAdapter(), new DshAdapter(), new ZCodeAdapter(), new CodexAdapter()];
     if (this.mockScripts.size > 0) list.push(new MockAdapter({ id: 'mock', steps: [] }));
     return list;
   }
@@ -218,7 +222,8 @@ export class TaskService {
     return source;
   }
   importCcSwitchCredential(providerId: string) {
-    if (!providerId || providerId.startsWith('workbench-local:') || providerId.startsWith('native:') || providerId.startsWith('grok-'))
+    if (!providerId || providerId.startsWith('workbench-local:') || providerId.startsWith('native:')
+      || providerId.startsWith('grok-') || providerId.startsWith('codex-'))
       throw new Error('请选择 CC Switch 凭据来源');
     return this.store.transaction(() => {
       const original = this.credentials.listProviderInfos().find((item) => item.providerId === providerId);
@@ -228,7 +233,7 @@ export class TaskService {
       if (source.model && !profiles.some((item) => item.model === source.model)) {
         const zhipu = source.baseUrl.replace(/\/$/, '') === 'https://open.bigmodel.cn/api/anthropic';
         profiles.push({ id:'', name:source.name, providerId, model:source.model,
-          agents:zhipu ? [...AGENT_IDS] : AGENT_IDS.filter((id) => id !== 'grok'), sourceFingerprint:'' });
+          agents:zhipu ? [...CC_SWITCH_AGENTS] : CC_SWITCH_AGENTS.filter((id) => id !== 'grok'), sourceFingerprint:'' });
       }
       let added = 0;
       const copied = new Map<string, ModelProfile>();
@@ -265,18 +270,20 @@ export class TaskService {
   scanConfiguration() {
     const discovery = discoverConfiguration();
     const grok = discovery.agents.find(a => a.id === 'grok');
+    const codex = discovery.agents.find(a => a.id === 'codex');
     // Reading configured model IDs is enough for discovery; never launch a CLI
     // just to show the installation preview.
     const sources = [...this.credentials.listProviderInfos(), ...listGrokConfigProviders({
       ...(grok?.configPath ? { grokHome: path.dirname(grok.configPath) } : {}),
       listModels: () => discovery.models.filter(m => m.source === 'grok').map(m => `- ${m.model}`).join('\n'),
-    })].filter(s => s.model);
+    }), ...(codex?.configPath ? listCodexConfigProviders({ codexHome: path.dirname(codex.configPath) }) : [])].filter(s => s.model);
     for (const source of sources) discovery.models.push({
       id: `provider:${source.providerId}:${source.model}`, name: source.name, model: source.model,
       source: '可执行模型配置', path: source.providerId === 'native:claude' ? 'Claude Code settings.json'
         : source.providerId.startsWith('workbench-local:') ? 'Workbench 本地凭据'
-        : source.providerId.startsWith('grok-') ? 'Grok 本地配置' : 'CC Switch 本地配置',
-      protocol: source.providerId.startsWith('grok-') ? 'unknown' : 'anthropic', importable: true,
+        : source.providerId.startsWith('grok-') ? 'Grok 本地配置'
+        : source.providerId.startsWith('codex-') ? 'Codex 本地配置' : 'CC Switch 本地配置',
+      protocol: source.providerId.startsWith('grok-') || source.providerId.startsWith('codex-') ? 'unknown' : 'anthropic', importable: true,
     });
     const fingerprint = crypto.createHash('sha256').update(JSON.stringify(discovery)).digest('hex');
     return { ...discovery, fingerprint };
@@ -325,6 +332,7 @@ export class TaskService {
       case 'grok': return new GrokAdapter();
       case 'dsh': return new DshAdapter();
       case 'zcode': return new ZCodeAdapter();
+      case 'codex': return new CodexAdapter();
       default: throw new Error(`执行器未接入：${session.agentId}`);
     }
   }
@@ -419,7 +427,9 @@ export class TaskService {
     let providerId = input.providerId ?? preferred?.providerId ?? this.store.getKV('defaultProviderId') ?? '';
     const grokConfigProvider = agentId === 'grok' && isGrokConfigProviderId(providerId)
       ? this.grokModelProviderList().find((p) => p.providerId === providerId) : undefined;
-    if (!isMock && !(agentId === 'grok' && providerId === GROK_SUPER_PROVIDER_ID) && !grokConfigProvider) {
+    const codexConfigProvider = agentId === 'codex' && isCodexConfigProviderId(providerId)
+      ? this.codexModelProviderList().find((p) => p.providerId === providerId) : undefined;
+    if (!isMock && !(agentId === 'grok' && providerId === GROK_SUPER_PROVIDER_ID) && !grokConfigProvider && !codexConfigProvider) {
       if (!providerId) throw new Error('未选择供应商：请为新任务选择一个已配置凭据的供应商组合。');
       const prov = this.credentials.listProviderInfos().find((p) => p.providerId === providerId);
       if (!prov) throw new Error(`所选供应商不可用或已删除（${providerId.slice(0, 8)}…），请重新选择；不会自动切换到其他供应商。`);
@@ -431,6 +441,7 @@ export class TaskService {
       ?? (isMock ? 'mock-model'
       : agentId === 'grok' && providerId === GROK_SUPER_PROVIDER_ID ? GROK_SUPER_MODEL
       : grokConfigProvider ? grokConfigProvider.model
+      : codexConfigProvider ? codexConfigProvider.model
       : this.providerModel(providerId));
     if (!isMock && !this.isSupportedCombination(agentId, providerId, model))
       throw new Error(`${agentId} 的模型与供应商组合无效；请从模型配置中选择，不会回退到其他模型或端点`);
@@ -502,6 +513,12 @@ export class TaskService {
         return { ok: false, needsProvider: true, error: 'Grok 模型配置已更改或该模型不可用；为避免静默换端点，请恢复原配置或新建任务。' };
       return { ok: true, providerId: s.providerId, name: current.name, model: s.model };
     }
+    if (isCodexConfigProviderId(s.providerId)) {
+      const current = this.codexModelProviderList().find((p) => p.providerId === s.providerId && p.model === s.model);
+      if (s.agentId !== 'codex' || !current || !this.isSupportedCombination(s.agentId, s.providerId, s.model))
+        return { ok: false, needsProvider: true, error: 'Codex 模型配置已更改或该模型不可用；为避免静默换端点，请恢复原配置或新建任务。' };
+      return { ok: true, providerId: s.providerId, name: current.name, model: s.model };
+    }
     const prov = this.credentials.listProviderInfos().find((p) => p.providerId === s.providerId);
     if (!prov) return { ok: false, needsProvider: true, error: `该任务绑定的供应商已不存在（${s.providerId.slice(0, 8)}…）。请重新选择并确认；系统不会自动切换到其他供应商。` };
     if (!this.isSupportedCombination(s.agentId, s.providerId, s.model))
@@ -532,6 +549,16 @@ export class TaskService {
     if (isGrokConfigProviderId(providerId)) {
       const current = this.grokModelProviderList().find((p) => p.providerId === providerId);
       if (s.agentId !== 'grok' || !current || current.model !== model) return { ok: false, error: 'Grok 模型配置已更改或该模型不可用，请刷新模型列表。' };
+      this.store.bindProvider(sessionId, providerId);
+      this.store.updateSession(sessionId, { model: current.model });
+      this.saveModelSnapshot(sessionId, providerId, model);
+      const ev = this.store.appendEvent(sessionId, 'notice', { text: `已绑定 ${current.name}。此绑定仅属于本任务。` });
+      this.broadcast(ev);
+      return { ok: true };
+    }
+    if (isCodexConfigProviderId(providerId)) {
+      const current = this.codexModelProviderList().find((p) => p.providerId === providerId);
+      if (s.agentId !== 'codex' || !current || current.model !== model) return { ok: false, error: 'Codex 模型配置已更改或该模型不可用，请刷新模型列表。' };
       this.store.bindProvider(sessionId, providerId);
       this.store.updateSession(sessionId, { model: current.model });
       this.saveModelSnapshot(sessionId, providerId, model);
@@ -984,7 +1011,7 @@ export class TaskService {
   //   - 网络工具 → 按任务 scope.network；
   //   - 其余一律请求确认；mock 会话仅用于测试，保持放行。
   private async policyCheck(session: SessionRow, toolName: string, input: any,
-      ctx?: PermissionContext): Promise<{ behavior: 'allow' | 'deny'; message?: string }> {
+      ctx?: PermissionContext): Promise<{ behavior: 'allow' | 'deny'; message?: string; updatedInput?: Record<string, unknown> }> {
     const dbg = (msg: string) => { if (process.env.WORKBENCH_DEBUG) console.error(`[perm] ${toolName} ${msg}`); };
     dbg(`input=${JSON.stringify(input).slice(0, 120)}`);
     if (session.agentId === 'mock') return { behavior: 'allow' };
@@ -993,10 +1020,10 @@ export class TaskService {
     if (BOOKKEEPING_TOOLS.has(toolName)) return { behavior: 'allow' };
     const scope = parseScopeJson(session.scopeJson);
     if (toolName === 'Bash' || toolName === 'bash' || toolName.endsWith('__Bash')) {
-      const { decision } = classifyBashInput(input, session.cwd);
-      if (scope.bash === 'readonly' && decision.kind === 'allow') {
+      const { decision, rewrittenCommand } = classifyBashInput(input, session.cwd);
+      if (scope.bash === 'readonly' && decision.kind === 'allow' && (!rewrittenCommand || session.agentId === 'claude-code')) {
         dbg(`bash readonly auto-allow: ${decision.rule}`);
-        return { behavior: 'allow' };
+        return rewrittenCommand ? { behavior: 'allow', updatedInput: { ...input, command: rewrittenCommand } } : { behavior: 'allow' };
       }
       const askReason = decision.kind === 'ask'
         ? decision.reason
@@ -1045,6 +1072,9 @@ export class TaskService {
     if ((session.agentId === 'grok' && session.providerId === GROK_SUPER_PROVIDER_ID)
       || (session.agentId === 'grok' && isGrokConfigProviderId(session.providerId ?? ''))) {
       return grokNativeEnv();
+    }
+    if (session.agentId === 'codex' && isCodexConfigProviderId(session.providerId ?? '')) {
+      return codexNativeEnv();
     }
     // 使用会话绑定供应商（不含全局默认值）；轮换凭据经 CredentialManager 缓存过期自动生效
     const providerId = session.providerId ?? '';

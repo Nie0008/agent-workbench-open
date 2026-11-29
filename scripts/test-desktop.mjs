@@ -224,6 +224,12 @@ try {
   const minimizeIdentity = await identity();
   await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].minimize());
   await hidden(minimizeIdentity, 'yellow minimize releases renderer');
+  // A background CLI startup must not reopen a previously hidden instance.
+  duplicate = spawn(executablePath, args, { env: { ...env, WORKBENCH_START_HIDDEN: '1' }, stdio: 'ignore' });
+  await until(() => duplicate.exitCode !== null, 'hidden duplicate instance exits');
+  assert.equal(duplicate.exitCode, 0);
+  await delay(500);
+  assert.equal((await state()).windowVisible, false, 'background launch keeps the window hidden');
   // A second native launch must reopen the first instance, then exit.
   duplicate = spawn(executablePath, args, { env, stdio: 'ignore' });
   await until(() => duplicate.exitCode !== null, 'duplicate instance exits');

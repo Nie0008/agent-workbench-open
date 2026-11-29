@@ -249,7 +249,7 @@ test('the same first-input memory preparation runs before each client adapter wi
   (ts as any).buildEnv=()=>({});
   (ts as any).adapterFor=()=>new MockAdapter({id:'test-capture',steps:[{t:'result',text:'mock only'}]});
   try {
-    for (const [index,agentId] of ['claude-code','grok','dsh','zcode'].entries()) {
+    for (const [index,agentId] of ['claude-code','grok','dsh','zcode','codex'].entries()) {
       const id=`fake-adapter-${index}`;
       store.createSession({id,projectId:p.id,kind:'main',parentSessionId:null,title:'pnpm 项目任务',agentId,model:'fixture-model',providerId:'fixture-provider',cwd:p.rootPath,scope:{fileWrite:false}});
       const result=await ts.send(id,'查询项目依赖');

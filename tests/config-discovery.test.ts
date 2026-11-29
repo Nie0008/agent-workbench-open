@@ -49,6 +49,8 @@ test('native discovery emits only explicit metadata, stable source references, a
   const env={PATH:path.dirname(claude),ANTHROPIC_AUTH_TOKEN:secret,OPENAI_API_KEY:secret};
   const found=discoverConfiguration({home,env,platform:process.platform});
   assert.equal(found.agents.length,5);
+  assert.deepEqual(found.agents.find(a=>a.id==='codex')?.roles,['controller','executor']);
+  assert.equal(found.models.find(m=>m.model==='gpt-fixture')?.reason,'需验证 Codex 原生模型绑定后才能执行');
   const executable=found.agents.find(a=>a.id==='claude-code')?.executable;
   assert.ok(executable);
   assert.equal(path.relative(fs.realpathSync(claude),fs.realpathSync(executable)),'');

@@ -162,7 +162,7 @@ export function discoverConfiguration(options: DiscoveryOptions = {}): Configura
     dsh:join(dshHome,'cordis.patch.yml',platform),grok:join(grokHome,'config.toml',platform),
     zcode:expanded(envValue(env,'ZCODE_PERSONAL_PROVIDER_CONFIG_FILE',platform),join(zcodeBase,'.zcode/v2/provider_config.json',platform))};
   const specs: {id:keyof typeof configs;name:string;command:string;roles:AgentRole[];extra:string[]}[]=[
-    {id:'codex',name:'Codex',command:'codex',roles:['controller'],extra:platform==='darwin'?['/Applications/Codex.app/Contents/Resources/codex']:[]},
+    {id:'codex',name:'Codex',command:'codex',roles:['controller','executor'],extra:[envValue(env,'WORKBENCH_CODEX_PATH',platform),...(platform==='darwin'?['/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex','/Applications/Codex.app/Contents/Resources/codex']:[])]},
     {id:'claude-code',name:'Claude Code',command:'claude',roles:['controller','executor'],extra:[envValue(env,'WORKBENCH_CLAUDE_PATH',platform)]},
     {id:'dsh',name:'DSH',command:'dsh',roles:['controller','executor'],extra:[]},
     {id:'grok',name:'Grok Build',command:'grok',roles:['executor'],extra:[join(grokHome,'bin/grok',platform)]},
@@ -176,7 +176,7 @@ export function discoverConfiguration(options: DiscoveryOptions = {}): Configura
     const id=`discovery:${agent}:${createHash('sha256').update(JSON.stringify([source,file,selected])).digest('hex').slice(0,20)}`;
     if(models.some(m=>m.id===id))return;
     models.push({id,name:selected,model:selected,source,path:file,protocol:protocol(wire),importable:false,
-      reason:agent==='codex' ? 'Codex 原生认证及模型来源尚未接入工作台执行器' : agent==='grok'
+      reason:agent==='codex' ? '需验证 Codex 原生模型绑定后才能执行' : agent==='grok'
         ? '需验证 Grok 原生模型绑定后才能执行' : '仅发现原生配置；需绑定兼容的供应商凭据后才能执行'});
   };
   const readJson=(file:string,consume:(data:any)=>void)=>{

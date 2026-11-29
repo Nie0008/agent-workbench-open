@@ -128,7 +128,7 @@ test('MCP：可启动、initialize、列工具', async () => {
   assert.equal(createSchema.properties.readRoots.maxItems, 20);
   const options = await send(rpc, 'tools/call', { name: 'workbench_list_agent_options', arguments: {} });
   const optionsData = JSON.parse(options.result.content[0].text);
-  assert.deepEqual(optionsData.agents.map((agent: any) => agent.agentId).sort(), ['claude-code', 'dsh', 'grok', 'zcode']);
+  assert.deepEqual(optionsData.agents.map((agent: any) => agent.agentId).sort(), ['claude-code', 'codex', 'dsh', 'grok', 'zcode']);
   assert.ok(Array.isArray(optionsData.combinations));
   assert.ok(!JSON.stringify(optionsData).includes('apiKey'));
 });

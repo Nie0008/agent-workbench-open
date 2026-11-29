@@ -3,9 +3,11 @@ import type { ProviderInfo, ModelProfile, ModelAgentId } from '../shared/types';
 import type { Store } from './store';
 import type { CredentialManager } from './credentials';
 import { GROK_SUPER_PROVIDER, GROK_SUPER_PROVIDER_ID, isGrokConfigProviderId } from './grok-models';
+import { isCodexConfigProviderId } from './codex-models';
 
 export const MODEL_CATALOG_KEY = 'modelCatalog.v1';
-export const AGENT_IDS = ['claude-code', 'grok', 'dsh', 'zcode'] as const;
+export const AGENT_IDS = ['claude-code', 'grok', 'dsh', 'zcode', 'codex'] as const;
+export const CC_SWITCH_AGENTS = AGENT_IDS.filter((id) => id !== 'codex');
 // The catalog contains routing metadata only. Local API keys are stored separately
 // as OS-encrypted ciphertext; CC Switch and Grok credentials stay in their sources.
 
@@ -28,14 +30,19 @@ function validate(input: ModelProfileInput): ModelProfileInput {
   if (reasoningLevel && !/^[a-z0-9_-]{1,30}$/i.test(reasoningLevel)) throw new Error('思考级别格式无效');
   if ((providerId === GROK_SUPER_PROVIDER_ID || isGrokConfigProviderId(providerId)) && agents.some((id) => id !== 'grok'))
     throw new Error('Grok 登录或 Grok 配置仅能供 Grok Build 使用');
+  if (isCodexConfigProviderId(providerId) && agents.some((id) => id !== 'codex'))
+    throw new Error('Codex 配置仅能供 Codex 执行器使用');
   if (providerId === 'native:claude' && agents.some(id => id !== 'claude-code'))
     throw new Error('Claude Code 原生凭据当前仅供 Claude Code 执行器使用');
+  if (agents.includes('codex') && !isCodexConfigProviderId(providerId))
+    throw new Error('Codex 仅能使用 Codex 原生配置');
   return { name, providerId, model, agents, ...(reasoningLevel ? { reasoningLevel } : {}) };
 }
 
 export class ModelCatalog {
   constructor(private store: Store, private credentials: CredentialManager,
-    private grokProviders: () => ProviderInfo[]) {}
+    private grokProviders: () => ProviderInfo[],
+    private codexProviders: () => ProviderInfo[] = () => []) {}
 
   private read(): ModelProfile[] | null {
     const raw = this.store.getKV(MODEL_CATALOG_KEY);
@@ -52,15 +59,16 @@ export class ModelCatalog {
 
   importAvailable(sourceIds?: string[]): { added: number; profiles: ModelProfile[] } {
     const profiles = this.list();
-    const sources = [...this.credentials.listProviderInfos(), GROK_SUPER_PROVIDER, ...this.grokProviders()];
+    const sources = [...this.credentials.listProviderInfos(), GROK_SUPER_PROVIDER, ...this.grokProviders(), ...this.codexProviders()];
     let added = 0;
     for (const source of sources) {
       if (sourceIds && !sourceIds.includes(source.providerId)) continue;
       if (!source.model || profiles.some((p) => p.providerId === source.providerId && p.model === source.model)) continue;
-      const native = source.providerId === GROK_SUPER_PROVIDER_ID || isGrokConfigProviderId(source.providerId);
+      const grokNative = source.providerId === GROK_SUPER_PROVIDER_ID || isGrokConfigProviderId(source.providerId);
+      const codexNative = isCodexConfigProviderId(source.providerId);
       const zhipu = source.baseUrl.replace(/\/$/, '') === 'https://open.bigmodel.cn/api/anthropic';
       profiles.push({ id: crypto.randomUUID(), name: source.name, providerId: source.providerId,
-        model: source.model, agents: native ? ['grok'] : source.providerId === 'native:claude' ? ['claude-code'] : zhipu ? [...AGENT_IDS] : ['claude-code', 'dsh', 'zcode'],
+        model: source.model, agents: grokNative ? ['grok'] : codexNative ? ['codex'] : source.providerId === 'native:claude' ? ['claude-code'] : zhipu ? [...CC_SWITCH_AGENTS] : ['claude-code', 'dsh', 'zcode'],
         sourceFingerprint: fingerprint(source) });
       added++;
     }
@@ -72,12 +80,14 @@ export class ModelCatalog {
     const item = validate(input);
     const profiles = this.list();
     const source = this.sourceInfo(item.providerId);
-    if (!source) throw new Error('凭据来源已不可用；请检查 Workbench 本地凭据、CC Switch 或 Grok 配置');
+    if (!source) throw new Error('凭据来源已不可用；请检查 Workbench 本地凭据、CC Switch、Grok 或 Codex 配置');
     if (item.providerId === GROK_SUPER_PROVIDER_ID && item.model !== GROK_SUPER_PROVIDER.model
       && !this.grokProviders().some((provider) => provider.model === item.model))
       throw new Error('Grok Build 尚未列出该模型，请先确认本机 Super 登录可用');
     if (isGrokConfigProviderId(item.providerId) && item.model !== source.model)
       throw new Error('Grok 配置模型必须与其来源模型一致');
+    if (isCodexConfigProviderId(item.providerId) && item.model !== source.model)
+      throw new Error('Codex 配置模型必须与其来源模型一致');
     if (item.agents.includes('grok') && item.providerId !== GROK_SUPER_PROVIDER_ID
       && !isGrokConfigProviderId(item.providerId)
       && source.baseUrl.replace(/\/$/, '') !== 'https://open.bigmodel.cn/api/anthropic')
@@ -106,6 +116,7 @@ export class ModelCatalog {
   sourceInfo(providerId: string): ProviderInfo | undefined {
     if (providerId === GROK_SUPER_PROVIDER_ID) return GROK_SUPER_PROVIDER;
     if (isGrokConfigProviderId(providerId)) return this.grokProviders().find((p) => p.providerId === providerId);
+    if (isCodexConfigProviderId(providerId)) return this.codexProviders().find((p) => p.providerId === providerId);
     return this.credentials.listProviderInfos().find((p) => p.providerId === providerId);
   }
 
@@ -118,6 +129,6 @@ export class ModelCatalog {
   }
 
   sourceOptions(): ProviderInfo[] {
-    return [...this.credentials.listProviderInfos(), GROK_SUPER_PROVIDER, ...this.grokProviders()];
+    return [...this.credentials.listProviderInfos(), GROK_SUPER_PROVIDER, ...this.grokProviders(), ...this.codexProviders()];
   }
 }

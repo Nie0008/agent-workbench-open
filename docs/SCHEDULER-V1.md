@@ -1,6 +1,6 @@
 # 任务调度与后台运行
 
-Workbench 管理 Claude Code、Grok、DSH 和 ZCode 任务。主控可通过 MCP 或本地命令派发，具体接入方式见 [通用主控接入](CONTROLLERS.md)。可用执行器、模型和凭据来源以 `workbench_list_agent_options` 的返回为准。
+Workbench 管理 Claude Code、Grok、DSH、ZCode 和 Codex 任务。主控可通过 MCP 或本地命令派发，具体接入方式见 [通用主控接入](CONTROLLERS.md)。可用执行器、模型和凭据来源以 `workbench_list_agent_options` 的返回为准。
 
 ## 派发与查看
 

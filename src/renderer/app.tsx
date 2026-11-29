@@ -521,7 +521,7 @@ export default function App() {
             <div className="chat-scroll"><div className="chat-inner">
               <div className="empty-state">
                 <h2>Agent Workbench</h2>
-                <div>左侧选择项目并新建任务；Claude Code、Grok、DSH、ZCode 可在工作台中登记和跟踪。</div>
+                <div>左侧选择项目并新建任务；Claude Code、Grok、DSH、ZCode、Codex 可在工作台中登记和跟踪。</div>
               </div>
             </div></div>
           )}
@@ -823,7 +823,7 @@ function SubTasksPanel({ subtasks, subViewId, setSubViewId, eventsBy, subInput, 
   );
 }
 
-const MODEL_AGENT_IDS: ModelAgentId[] = ['claude-code', 'grok', 'dsh', 'zcode'];
+const MODEL_AGENT_IDS: ModelAgentId[] = ['claude-code', 'grok', 'dsh', 'zcode', 'codex'];
 
 function ModelManagerModal({ info, onClose, stateKey='models' }: { info: AppInfo | null; onClose: () => void; stateKey?: string }) {
   const [catalog, setCatalog] = useState(info);
@@ -841,18 +841,20 @@ function ModelManagerModal({ info, onClose, stateKey='models' }: { info: AppInfo
   useEffect(() => { void refresh(); }, []);
   const newDraft = () => {
     const source = catalog?.sources.find((item) => item.providerId !== 'grok-super-oauth') ?? catalog?.sources[0];
-    const native = source?.providerId === 'grok-super-oauth' || source?.providerId.startsWith('grok-config:');
+    const nativeGrok = source?.providerId === 'grok-super-oauth' || !!source?.providerId.startsWith('grok-config:');
+    const nativeCodex = !!source?.providerId.startsWith('codex-config:');
     setDraft({ name: '', providerId: source?.providerId ?? '',
-      model: source?.providerId.startsWith('grok-config:') ? source.model : '',
-      agents: native ? ['grok'] : ['claude-code', 'dsh', 'zcode'], reasoningLevel: '' });
+      model: source?.providerId.startsWith('grok-config:') || source?.providerId.startsWith('codex-config:') ? source.model : '',
+      agents: nativeGrok ? ['grok'] : nativeCodex ? ['codex'] : ['claude-code', 'dsh', 'zcode'], reasoningLevel: '' });
     setNotice('');
   };
   const selectSource = (providerId: string) => {
     const source = catalog?.sources.find((item) => item.providerId === providerId);
-    const native = providerId === 'grok-super-oauth' || providerId.startsWith('grok-config:');
+    const nativeGrok = providerId === 'grok-super-oauth' || providerId.startsWith('grok-config:');
+    const nativeCodex = providerId.startsWith('codex-config:');
     setDraft((old) => old ? { ...old, providerId,
-      model: providerId.startsWith('grok-config:') ? source?.model ?? '' : '',
-      agents: native ? ['grok'] : ['claude-code', 'dsh', 'zcode'] } : old);
+      model: providerId.startsWith('grok-config:') || providerId.startsWith('codex-config:') ? source?.model ?? '' : '',
+      agents: nativeGrok ? ['grok'] : nativeCodex ? ['codex'] : ['claude-code', 'dsh', 'zcode'] } : old);
   };
   const save = async () => {
     if (!draft || busy) return;
@@ -921,7 +923,8 @@ function ModelManagerModal({ info, onClose, stateKey='models' }: { info: AppInfo
       </div>
       {(catalog?.sources ?? []).filter((item) => !item.providerId.startsWith('workbench-local:')
         && !item.providerId.startsWith('native:')
-        && item.providerId !== 'grok-super-oauth' && !item.providerId.startsWith('grok-config:')).map((item) => {
+        && item.providerId !== 'grok-super-oauth' && !item.providerId.startsWith('grok-config:')
+        && !item.providerId.startsWith('codex-config:')).map((item) => {
         const copied = catalog?.sources.some((source) => source.importedFromCcSwitchId === item.providerId);
         return <div className="model-manager-row" key={item.providerId}>
           <div><strong>{item.name}</strong><span className="model-manager-detail">CC Switch · {item.model} · {copied ? '已复制到 Workbench' : '尚未复制'}</span></div>
@@ -973,13 +976,15 @@ function ModelManagerModal({ info, onClose, stateKey='models' }: { info: AppInfo
         <input type="text" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="例如 项目模型" />
         <label>凭据来源</label>
         <select value={draft.providerId} onChange={(e) => selectSource(e.target.value)}>
-          {(catalog?.sources ?? []).map((item) => <option key={item.providerId} value={item.providerId}>{item.name}（{item.providerId === 'grok-super-oauth' || item.providerId.startsWith('grok-config:') ? 'Grok' : item.providerId.startsWith('workbench-local:') ? 'Workbench' : item.providerId.startsWith('native:') ? '本机' : 'CC Switch'}）</option>)}
+          {(catalog?.sources ?? []).map((item) => <option key={item.providerId} value={item.providerId}>{item.name}（{item.providerId === 'grok-super-oauth' || item.providerId.startsWith('grok-config:') ? 'Grok' : item.providerId.startsWith('codex-config:') ? 'Codex' : item.providerId.startsWith('workbench-local:') ? 'Workbench' : item.providerId.startsWith('native:') ? '本机' : 'CC Switch'}）</option>)}
         </select>
         <label>模型 ID</label>
         <input type="text" value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} placeholder="例如 model-id" />
         <label>可用 Agent</label>
         <div className="model-agent-choices">{MODEL_AGENT_IDS.map((id) => {
-          const disabled = id === 'grok' ? !canUseGrok : draft.providerId === 'grok-super-oauth' || draft.providerId.startsWith('grok-config:');
+          const nativeGrok = draft.providerId === 'grok-super-oauth' || draft.providerId.startsWith('grok-config:');
+          const nativeCodex = draft.providerId.startsWith('codex-config:');
+          const disabled = id === 'codex' ? !nativeCodex : id === 'grok' ? !canUseGrok || nativeCodex : nativeGrok || nativeCodex;
           return <label key={id}><input type="checkbox" checked={draft.agents.includes(id)} disabled={disabled}
             onChange={(e) => setDraft({ ...draft, agents: e.target.checked ? [...draft.agents, id] : draft.agents.filter((agent) => agent !== id) })} />{id}</label>;
         })}</div>
@@ -1109,7 +1114,8 @@ function NewTaskModal({ info, projectId: initialProjectId, onClose, onCreated }:
         {!selected && <div className="combo-note">暂无可用 Agent 与模型组合。</div>}
         {selected?.provider.providerId === 'grok-super-oauth' && <div className="combo-note">Grok Build 使用本机 Grok Super 登录；当前任务固定使用 Grok 模型。</div>}
         {selected?.provider.providerId.startsWith('grok-config:') && <div className="combo-note">此模型已保存在 Workbench 模型目录中，并引用 Grok Build 当前配置。</div>}
-        {selected && ['grok', 'dsh', 'zcode'].includes(selected.adapter.id) && selected.provider.providerId !== 'grok-super-oauth' && !selected.provider.providerId.startsWith('grok-config:') && <div className="combo-note">此组合使用所选来源的凭据；需要授权时在任务详情中逐项处理。</div>}
+        {selected?.provider.providerId.startsWith('codex-config:') && <div className="combo-note">此模型已保存在 Workbench 模型目录中，并引用 Codex 当前配置。</div>}
+        {selected && ['grok', 'dsh', 'zcode'].includes(selected.adapter.id) && selected.provider.providerId !== 'grok-super-oauth' && !selected.provider.providerId.startsWith('grok-config:') && !selected.provider.providerId.startsWith('codex-config:') && <div className="combo-note">此组合使用所选来源的凭据；需要授权时在任务详情中逐项处理。</div>}
         <div className="combo-note">凭据保存在本机配置或 Workbench 加密保险库中，不写入任务记录。</div>
         <div className="foot">
           <button className="btn" onClick={onClose}>取消</button>

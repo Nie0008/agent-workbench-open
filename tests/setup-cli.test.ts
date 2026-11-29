@@ -20,7 +20,7 @@ test('fresh install scans without importing; confirmed import is bound to previe
   db.prepare('INSERT INTO providers VALUES (?,?,?,?,?,?)').run('fixture','claude','Fixture',JSON.stringify({env:{
     ANTHROPIC_MODEL:'test-model',ANTHROPIC_BASE_URL:'https://example.test/anthropic',ANTHROPIC_AUTH_TOKEN:secret}}),1,0);db.close();
   const store=new Store(path.join(tmp,'workbench.db'));
-  const service=new TaskService(store,new CredentialManager(cc),()=>[]);
+  const service=new TaskService(store,new CredentialManager(cc),()=>[],()=>[]);
   const control=new ControlServer(service);store.setKV('appVersion','0.4.0');
   await control.start(path.join(tmp,'control.json'));
   const run=(args:string[],input='{}')=>new Promise<{code:number|null,out:string,err:string}>((resolve,reject)=>{
@@ -57,7 +57,7 @@ test('native Claude model import uses source references; secrets remain in origi
   const file=path.join(tmp,'settings.json');const store=new Store(path.join(tmp,'wb.db'));
   const write=(key:string)=>fs.writeFileSync(file,JSON.stringify({model:'fixture-native',env:{ANTHROPIC_AUTH_TOKEN:key}}));
   const credentials=new CredentialManager(path.join(tmp,'missing.db'),{ttlMs:0});
-  const service=new TaskService(store,credentials,()=>[]);
+  const service=new TaskService(store,credentials,()=>[],()=>[]);
   try {
     write('SECRET_ORIGINAL');
     const scan=service.scanConfiguration();assert.ok(scan.models.some(m=>m.importable && m.model==='fixture-native'));

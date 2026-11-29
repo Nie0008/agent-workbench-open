@@ -1,6 +1,6 @@
 # Agent Workbench
 
-Agent Workbench 是本机多 Agent 工作台：用桌面界面、命令或标准 MCP 派发任务，管理 Claude Code、Grok、DSH、ZCode 执行器，并保存任务历史与项目背景。主控可以是 Codex、Claude Code CLI、DSH 或其他支持 MCP／命令执行的客户端；主控和任务执行器分别选择。
+Agent Workbench 是本机多 Agent 工作台：用桌面界面、命令或标准 MCP 派发任务，管理 Claude Code、Grok、DSH、ZCode、Codex 执行器，并保存任务历史与项目背景。主控可以是 Codex、Claude Code CLI、DSH 或其他支持 MCP／命令执行的客户端；主控和任务执行器分别选择。
 
 当前维护的公开仓库是 [Nie0008/agent-workbench-open](https://github.com/Nie0008/agent-workbench-open)，使用 [MIT 许可证](LICENSE)。原 `agent-workbench` 仓库已停止作为发布目标。
 
@@ -76,6 +76,8 @@ agent-workbench result TASK_ID
 Claude Code 执行器可读取本机全局 Skill；工作台只挂载 Skill 和原生会话目录，不加载全局 hooks、模型设置或 MCP。Skill 的文件操作与命令仍需通过任务授权。
 
 创建任务时设置项目写入、额外只读目录、Bash 与网络权限。超出已授范围的请求进入待授权，旧任务不会因版本升级扩大权限。主控用 `workbench_wait_task_events` 等待结果或授权事件，读取完整请求后按用户已有授权响应；没有覆盖的操作由用户决定。每项请求有效期为 15 分钟；任一请求过期即停止所属任务并作废全部待授权。旧批准不能恢复任务，需要向原任务发送新消息。授权响应须携带匹配的任务 ID；来源记录用于追踪调用，不能证明是真人操作。
+
+Claude Code 任务启用只读 Bash 时，项目内的简单 `ls` 目录查看会改写为固定系统程序并自动处理；复杂 shell、越界路径和其他执行器仍按具体授权处理。后台启动工作台不会因此打开已隐藏的窗口。
 
 Claude Code 可通过 `isolatedChecks` 运行已明确授权的检查：指定本机 Docker 镜像完整 `sha256:` ID 和精确命令，工作台复制项目普通文件到临时目录，容器只读挂载该副本、使用有容量上限的临时内存盘、不联网、不传宿主环境变量。凭据名文件、隐藏文件、符号链接、`.git`、`node_modules` 和 `dist` 不进入副本；工具不拉取镜像。Windows 暂不支持此功能，调用时会返回检查未运行的错误；Windows 便携安装与其他命令仍可使用。其他 Agent 的构建／测试 Bash 仍逐条请求确认。详见 [MCP 工具说明](docs/MCP接入说明.md)。
 

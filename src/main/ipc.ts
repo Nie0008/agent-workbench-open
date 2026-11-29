@@ -49,7 +49,8 @@ export function registerIpc(taskService: TaskService, getWindow: () => BrowserWi
       profiles: options.profiles,
       sources: options.sources,
       defaultProviderId: options.defaultProviderId ?? options.providers.find((p) =>
-        p.providerId !== 'grok-super-oauth' && !p.providerId.startsWith('grok-config:'))?.providerId ?? '',
+        p.providerId !== 'grok-super-oauth' && !p.providerId.startsWith('grok-config:')
+        && !p.providerId.startsWith('codex-config:'))?.providerId ?? '',
       defaultTaskCombo: options.defaultTaskCombo,
       combinations: options.combinations,
       adapters: ts.adapters().filter((adapter) => adapter.id !== 'mock').map((adapter) =>

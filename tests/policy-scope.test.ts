@@ -88,7 +88,7 @@ afterEach(() => {
 });
 
 const policy = (session: any, toolName: string, input: any, ctx?: any) =>
-  (f.service as any).policyCheck(session, toolName, input, ctx) as Promise<{ behavior: string; message?: string }>;
+  (f.service as any).policyCheck(session, toolName, input, ctx) as Promise<{ behavior: string; message?: string; updatedInput?: Record<string, unknown> }>;
 
 // ---- 范围模块 ----
 test('范围校验：未知字段/类型错误拒绝，旧数据按最严格解释', () => {
@@ -184,6 +184,35 @@ test('Bash：固定项目读取与 SHA-256 可放行', () => {
   for (const command of ['/bin/cat -- README.md', '/usr/bin/shasum -a 256 -- README.md']) {
     assert.equal(classifyBashInput({ command }, cwd).decision.kind, 'allow');
   }
+});
+
+test('Bash：Claude 项目内字面目录列表重写为固定程序，其他执行器不自动放行', async () => {
+  if (process.platform === 'win32') return;
+  const t = f.task();
+  const session = f.service.getSession(t.id)!;
+  const directory = path.join(session.cwd, '中文 空格');
+  fs.mkdirSync(directory);
+  const result = await policy(session, 'Bash', { command: `ls -la "${session.cwd}" "${directory}"`, description: '列目录' });
+  assert.equal(result.behavior, 'allow');
+  assert.equal(result.updatedInput?.description, '列目录');
+  assert.match(String(result.updatedInput?.command), /^\/bin\/ls -la -- /);
+  assert.equal(f.service.listPendingPermissions(t.id).permissions.length, 0);
+  const operation = policy({ ...session, agentId: 'zcode' }, 'Bash', { command: `ls -la "${directory}"` });
+  const pending = f.service.listPendingPermissions(t.id).permissions.at(-1)!;
+  assert.ok(pending);
+  f.service.respondPermission(pending.permissionId, 'deny');
+  assert.equal((await operation).behavior, 'deny');
+});
+
+test('Bash：目录列表不接受越界、链接逃逸、扩展或复合 shell', () => {
+  const root = f.project.rootPath;
+  const outside = path.join(f.dir, 'outside');
+  fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(root, 'escape'));
+  for (const command of [`ls -la "${outside}"`, 'ls -la escape', 'ls -la .; touch bad',
+    'ls -la "$(touch bad)"', 'ls -la . | head', 'ls -la *', 'ls -la . && id', 'ls -la .env'])
+    assert.equal(classifyBashInput({ command }, root).decision.kind, 'ask', command);
+  assert.equal(classifyBashInput({ command: 'ls -la .', dangerouslyDisableSandbox: true }, root).decision.kind, 'ask');
 });
 
 test('Bash：显式绕过沙箱不能复用只读命令授权', async () => {

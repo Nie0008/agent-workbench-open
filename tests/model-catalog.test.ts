@@ -21,7 +21,7 @@ test('model catalog persists multiple models per credential for several agents w
     } }), 1, 0);
   writeSource('https://open.bigmodel.cn/api/anthropic');
   let store = new Store(wbPath);
-  let service = new TaskService(store, new CredentialManager(ccPath, { ttlMs: 0 }), () => []);
+  let service = new TaskService(store, new CredentialManager(ccPath, { ttlMs: 0 }), () => [], () => []);
   try {
     const project = service.createProject(root);
     const profile = service.saveModelProfile({ name: 'Second model', providerId: 'shared-source',
@@ -35,7 +35,7 @@ test('model catalog persists multiple models per credential for several agents w
     assert.equal(store.countOccurrences(token), 0);
     service.shutdown(); store.close();
     store = new Store(wbPath);
-    service = new TaskService(store, new CredentialManager(ccPath, { ttlMs: 0 }), () => []);
+    service = new TaskService(store, new CredentialManager(ccPath, { ttlMs: 0 }), () => [], () => []);
     assert.equal(service.modelCatalog.find('shared-source', 'second-model')?.id, profile.id);
     assert.equal(service.resolveSessionProvider(task.id).ok, true);
     writeSource('https://open.bigmodel.cn/api/anthropic', 'ROTATED_TEST_SECRET');
@@ -58,7 +58,7 @@ test('Workbench-owned key is encrypted at rest, reusable, and never falls back a
     decryptString: (value: Buffer) => Buffer.from(value.toString().slice(7), 'base64').toString(),
   };
   const credentials = new CredentialManager(path.join(root, 'no-cc-switch.db'), { store, vault, ttlMs: 0 });
-  const service = new TaskService(store, credentials, () => []);
+  const service = new TaskService(store, credentials, () => [], () => []);
   try {
     const key = 'LOCAL_KEY_ONLY_IN_MEMORY';
     const source = service.saveCredentialSource({ name: 'Own API', baseUrl: 'https://example.invalid/v1',
@@ -109,7 +109,7 @@ test('CC Switch configuration is copied into Workbench without exposing the key 
     encryptString: (value: string) => Buffer.from(`sealed:${Buffer.from(value).toString('base64')}`),
     decryptString: (value: Buffer) => Buffer.from(value.toString().slice(7), 'base64').toString(),
   };
-  const service = new TaskService(store, new CredentialManager(ccPath, { store, vault, ttlMs:0 }), () => []);
+  const service = new TaskService(store, new CredentialManager(ccPath, { store, vault, ttlMs:0 }), () => [], () => []);
   try {
     const project = service.createProject(root);
     service.saveModelProfile({ name:'Other model', providerId:'cc-one', model:'other-model', agents:['claude-code','dsh'] });
@@ -161,7 +161,7 @@ test('native reference import preserves encrypted local sources, defaults and ex
     decryptString: (value: Buffer) => Buffer.from(value.toString().slice(7), 'base64').toString(),
   };
   const credentials = new CredentialManager(path.join(root, 'missing-cc.db'), { store, vault, ttlMs: 0 });
-  const service = new TaskService(store, credentials, () => []);
+  const service = new TaskService(store, credentials, () => [], () => []);
   try {
     assert.equal(service.modelCatalog.list().length, 0, 'discovery does not import implicitly');
     const source = service.saveCredentialSource({ name: 'Local source', baseUrl: 'https://local.example.invalid',
@@ -203,5 +203,29 @@ test('native reference import preserves encrypted local sources, defaults and ex
     service.shutdown(); store.close();
     if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previous;
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Codex native config is exclusive to the Codex executor and does not inherit CC Switch agents', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-codex-catalog-'));
+  const store = new Store(path.join(root, 'wb.db'));
+  const source = { providerId: 'codex-config:gpt-5.1:0123456789abcdef', name: 'Codex 配置 gpt-5.1',
+    baseUrl: '', model: 'gpt-5.1', isCurrent: false };
+  const service = new TaskService(store, new CredentialManager(path.join(root, 'missing.db'), { ttlMs: 0 }),
+    () => [], () => [source]);
+  try {
+    service.importModelProfiles();
+    assert.deepEqual(service.modelCatalog.find(source.providerId, 'gpt-5.1')?.agents, ['codex']);
+    assert.throws(() => service.saveModelProfile({ name: 'Codex plus Grok', providerId: source.providerId,
+      model: 'gpt-5.1', agents: ['codex', 'grok'] }), /Codex 配置仅能供 Codex 执行器使用/);
+    assert.throws(() => service.saveModelProfile({ name: 'Codex via GLM', providerId: 'missing',
+      model: 'gpt-5.1', agents: ['codex'] }), /凭据来源已不可用|Codex 仅能使用 Codex 原生配置/);
+    const project = service.createProject(root);
+    const task = service.createMainSession({ projectId: project.id, title: 'Codex', agentId: 'codex',
+      providerId: source.providerId, model: 'gpt-5.1' });
+    assert.equal(task.agentId, 'codex');
+    assert.equal(service.agentOptions().combinations.filter((combo) => combo.model === 'gpt-5.1').length, 1);
+  } finally {
+    service.shutdown(); store.close(); fs.rmSync(root, { recursive: true, force: true });
   }
 });
