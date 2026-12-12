@@ -5,23 +5,62 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import type { TaskService, PermissionResponseOrigin } from './taskService';
+import { invokeDesktopChannel } from './desktopBridge';
+import { ServiceLifecycle } from './serviceLifecycle';
+import { proxyToDesktop } from './desktopControl';
+import { workbenchDataDir } from './paths';
 
 export interface ControlServerInfo { port: number; token: string; }
+interface UiControlInfo extends ControlServerInfo { pid: number; }
+
+interface UiEvent { cursor: number; event: import('../shared/types').WorkbenchEvent; }
 
 export class ControlServer {
   private server: http.Server;
   private token = crypto.randomUUID().replace(/-/g, '');
+  private uiToken = crypto.randomUUID().replace(/-/g, '');
   private port = 0;
+  private uiEvents: UiEvent[] = [];
+  private uiEventCursor = 0;
+  private uiEventWaiters = new Set<() => void>();
+  private previousBroadcast: TaskService['broadcast'];
+  private lifecycle: ServiceLifecycle;
+  private stopService: (() => void) | null = null;
+  private controlFile = '';
+  private uiControlFile = '';
+  private wrappedBroadcast: TaskService['broadcast'];
   captureFn: (() => Promise<string>) | null = null;   // 返回 PNG base64
   evalFn: ((expr: string) => Promise<string>) | null = null;  // 仅调试
   desktopFn: ((action?: 'show' | 'hide') => Promise<unknown>) | null = null;
   openTaskFn: ((taskId: string) => void) | null = null;   // 通知点击同款入口：打开工作台并定位任务
 
-  constructor(private taskService: TaskService) {
+  constructor(private taskService: TaskService, private dataDir = workbenchDataDir()) {
+    this.lifecycle = new ServiceLifecycle(taskService);
+    this.uiEvents = taskService.store.latestEvents(2000).map((event) => ({ cursor: event.id!, event }));
+    this.uiEventCursor = taskService.store.latestEventId();
     this.server = http.createServer((req, res) => this.route(req, res));
+    this.previousBroadcast = taskService.broadcast;
+    this.wrappedBroadcast = (event) => {
+      try { this.previousBroadcast(event); } finally { this.onTaskEvent(event); }
+    };
+    taskService.broadcast = this.wrappedBroadcast;
   }
 
-  async start(controlFile: string): Promise<ControlServerInfo> {
+  private onTaskEvent(event: import('../shared/types').WorkbenchEvent) {
+    const cursor = Number.isSafeInteger(event.id) ? event.id! : this.taskService.store.latestEventId();
+    if (cursor <= this.uiEventCursor) return;
+    this.uiEventCursor = cursor;
+    this.uiEvents.push({ cursor, event });
+    if (this.uiEvents.length > 2000) this.uiEvents.shift();
+    for (const wake of this.uiEventWaiters) wake();
+  }
+
+  setStopHandler(handler: () => void) { this.stopService = handler; }
+  setStartupRestoring(value: boolean) { this.lifecycle.setStartupRestoring(value); }
+
+  async start(controlFile: string, uiControlFile = path.join(path.dirname(controlFile), 'ui-control.json')): Promise<ControlServerInfo> {
+    this.controlFile = controlFile;
+    this.uiControlFile = uiControlFile;
     await new Promise<void>((resolve) => {
       this.server.listen(0, '127.0.0.1', () => {
         const addr = this.server.address() as { port: number };
@@ -30,28 +69,55 @@ export class ControlServer {
       });
     });
     fs.mkdirSync(path.dirname(controlFile), { recursive: true });
-    fs.writeFileSync(controlFile, JSON.stringify({ port: this.port, token: this.token, pid: process.pid }), { mode: 0o600 });
+    fs.writeFileSync(controlFile, JSON.stringify({ port: this.port, token: this.token, pid: process.pid, serviceMode: true, protocolVersion: 1 }), { mode: 0o600 });
+    fs.chmodSync(controlFile, 0o600);
+    fs.writeFileSync(uiControlFile, JSON.stringify({ port: this.port, token: this.uiToken, pid: process.pid } satisfies UiControlInfo), { mode: 0o600 });
+    fs.chmodSync(uiControlFile, 0o600);
     return { port: this.port, token: this.token };
   }
 
   stop() {
+    this.removeDescriptor(this.controlFile, this.token);
+    this.removeDescriptor(this.uiControlFile, this.uiToken);
+    if (this.taskService.broadcast === this.wrappedBroadcast) this.taskService.broadcast = this.previousBroadcast;
+    for (const wake of this.uiEventWaiters) wake();
     try {
       (this.server as any).closeAllConnections?.();   // 立即断开 keep-alive 连接，不拖住退出
       this.server.close();
     } catch { /* ignore */ }
   }
 
+  private removeDescriptor(filename: string, token: string) {
+    if (!filename) return;
+    try {
+      const current = JSON.parse(fs.readFileSync(filename, 'utf8'));
+      if (current.pid === process.pid && current.token === token) fs.unlinkSync(filename);
+    } catch { /* file is already gone or replaced by another service */ }
+  }
+
   private route(req: http.IncomingMessage, res: http.ServerResponse) {
     if (req.method !== 'POST') { res.writeHead(405).end(); return; }
-    if (req.headers.authorization !== `Bearer ${this.token}`) { res.writeHead(401).end('unauthorized'); return; }
+    const uiRequest = req.url === '/v1/ui';
+    if ((!uiRequest && req.url !== '/v1/rpc' && req.url !== '/')
+      || req.headers.authorization !== `Bearer ${uiRequest ? this.uiToken : this.token}`) {
+      res.writeHead(401).end('unauthorized'); return;
+    }
     let body = '';
-    req.on('data', (d) => { body += d; if (body.length > 5 * 1024 * 1024) req.destroy(); });
+    const maxBodyBytes = uiRequest ? 36 * 1024 * 1024 : 5 * 1024 * 1024;
+    req.on('data', (d) => { body += d; if (Buffer.byteLength(body) > maxBodyBytes) req.destroy(); });
     const abort = new AbortController();
     res.on('close', () => abort.abort());
     req.on('end', async () => {
       let out: any;
       try {
         const { method, params, caller } = JSON.parse(body);
+        if (uiRequest) {
+          out = await this.handleUi(method, params ?? {}, abort.signal);
+          if (res.destroyed) return;
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(out));
+          return;
+        }
         const origin: PermissionResponseOrigin = { transport: 'control-http', requestId: crypto.randomUUID(),
           entryPoint: typeof method === 'string' && /^[a-zA-Z0-9_.]{1,80}$/.test(method) ? method : 'unknown',
           remoteAddress: req.socket.remoteAddress, caller: {} };
@@ -63,7 +129,15 @@ export class ControlServer {
         for (const key of ['pid', 'parentPid']) {
           if (Number.isSafeInteger(caller?.[key]) && caller[key] > 0) origin.caller![key] = caller[key];
         }
-        out = await this.handle(method, params ?? {}, abort.signal, origin);
+        if (method === 'service.stop') {
+          out = this.lifecycle.beginStop();
+          if (out.ok) setTimeout(() => this.stopService?.(), 100).unref();
+        } else if (this.lifecycle.isDispatchMethod(method, params ?? {})) {
+          out = await this.lifecycle.dispatch(method, params ?? {}, () =>
+            this.handle(method, params ?? {}, abort.signal, origin));
+        } else {
+          out = await this.handle(method, params ?? {}, abort.signal, origin);
+        }
       } catch (e: any) {
         out = { ok: false, error: String(e?.message ?? e) };
       }
@@ -73,42 +147,95 @@ export class ControlServer {
     });
   }
 
+  private async handleUi(method: string, p: any, signal: AbortSignal): Promise<any> {
+    if (method === 'desktop.events') {
+      if (!Number.isSafeInteger(p.cursor) || p.cursor < 0)
+        return { ok: true, events: [], cursor: this.taskService.store.latestEventId(), overflow: false };
+      const requested = p.cursor;
+      const timeoutMs = Math.max(0, Math.min(25_000, Number.isFinite(p.timeoutMs) ? Math.floor(p.timeoutMs) : 0));
+      let events = this.uiEvents.filter((item) => item.cursor > requested);
+      if (!events.length && timeoutMs && !signal.aborted) {
+        await new Promise<void>((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            signal.removeEventListener('abort', finish);
+            this.uiEventWaiters.delete(wake);
+            resolve();
+          };
+          const wake = () => finish();
+          const timer = setTimeout(finish, timeoutMs);
+          this.uiEventWaiters.add(wake);
+          signal.addEventListener('abort', finish, { once: true });
+          events = this.uiEvents.filter((item) => item.cursor > requested);
+          if (events.length) finish();
+        });
+        events = this.uiEvents.filter((item) => item.cursor > requested);
+      }
+      const selected = events.slice(0, 500);
+      const oldestCursor = this.uiEvents[0]?.cursor;
+      return { ok: true, events: selected.map((item) => item.event), cursor: selected.at(-1)?.cursor ?? requested,
+        overflow: oldestCursor !== undefined && requested < oldestCursor - 1 };
+    }
+    if (method !== 'desktop.invoke') return { ok: false, error: `未知桌面通道: ${method}` };
+    const channel = typeof p.channel === 'string' ? p.channel : '';
+    const payload = p.payload && typeof p.payload === 'object' ? p.payload : {};
+    const permissionOrigin = channel === 'permissions.respond' ? this.permissionOrigin(p.origin) : undefined;
+    if (channel === 'permissions.respond' && !permissionOrigin) return { ok: false, error: '授权响应缺少可信工作台窗口来源' };
+    try {
+      const invoke = () => invokeDesktopChannel(this.taskService, channel, payload, { permissionOrigin }) as Promise<any>;
+      const data = ['sessions.create', 'task.send'].includes(channel)
+        ? await this.lifecycle.dispatch(channel, payload, invoke)
+        : await invoke();
+      return { ok: true, data };
+    } catch (error: any) {
+      return { ok: false, error: String(error?.message ?? error) };
+    }
+  }
+
+  private permissionOrigin(value: any): PermissionResponseOrigin | undefined {
+    if (!value || value.transport !== 'electron-ipc' || typeof value.requestId !== 'string'
+      || !value.window || !Number.isSafeInteger(value.window.id) || !Number.isSafeInteger(value.window.processId)
+      || typeof value.window.frameUrl !== 'string' || typeof value.window.focused !== 'boolean'
+      || typeof value.window.visible !== 'boolean' || !value.interaction || typeof value.interaction.trusted !== 'boolean') return undefined;
+    return {
+      transport: 'electron-ipc', requestId: value.requestId.slice(0, 200), entryPoint: 'permissions.respond',
+      window: { id: value.window.id, processId: value.window.processId, frameUrl: value.window.frameUrl.slice(0, 2048),
+        focused: value.window.focused, visible: value.window.visible },
+      interaction: { type: value.interaction.type === 'click' ? 'click' : 'unknown', trusted: value.interaction.trusted },
+    };
+  }
+
   private async handle(method: string, p: any, signal?: AbortSignal, origin?: PermissionResponseOrigin): Promise<any> {
     const ts = this.taskService;
     switch (method) {
       case 'app.window': {
-        if (!this.desktopFn) return { ok: false, error: '桌面窗口不可用' };
-        if (p.action !== undefined && p.action !== 'show' && p.action !== 'hide')
-          return { ok: false, error: '未知窗口操作' };
-        return { ok: true, desktop: await this.desktopFn(p.action) };
+        if (p.action !== undefined && p.action !== 'show' && p.action !== 'hide') return { ok: false, error: '未知窗口操作' };
+        return proxyToDesktop('app.window', p, path.join(this.dataDir, 'desktop-control.json'));
       }
       case 'app.openTask': {
-        // 与系统通知点击同一入口：打开工作台并定位任务（不改变任何权限状态）
-        if (!this.openTaskFn) return { ok: false, error: '桌面入口不可用' };
         if (typeof p.taskId !== 'string' || !p.taskId) return { ok: false, error: '缺少 taskId' };
-        this.openTaskFn(p.taskId);
-        return { ok: true };
+        return proxyToDesktop('app.openTask', p, path.join(this.dataDir, 'desktop-control.json'));
       }
       case 'app.capture': {
-        if (!this.captureFn) return { ok: false, error: '截图能力不可用' };
-        const png = await this.captureFn();
-        return { ok: true, pngBase64: png };
+        return proxyToDesktop('app.capture', p, path.join(this.dataDir, 'desktop-control.json'));
       }
       case 'app.eval': {
         // 仅调试（WORKBENCH_DEBUG=1）开放：在 renderer 中执行诊断表达式
         if (!process.env.WORKBENCH_DEBUG) return { ok: false, error: '未开启调试' };
-        if (!this.evalFn) return { ok: false, error: '不可用' };
-        return { ok: true, value: await this.evalFn(String(p.expr ?? '')) };
+        return proxyToDesktop('app.eval', p, path.join(this.dataDir, 'desktop-control.json'));
       }
       case 'app.info':
-        return { ok: true, version: ts.store.getKV('appVersion'), provider: ts.credentials.listProviderInfos() };
+        return { ok: true, serviceMode: true, version: ts.store.getKV('appVersion'), provider: ts.credentials.listProviderInfos() };
       case 'memory.nightly.status':
         return { ok:true, status:null };
       case 'agents.options': {
-        return { ok: true, ...ts.agentOptions(p.refreshModels === true) };
+        return { ok: true, ...await ts.dispatchOptions(p.refreshModels === true) };
       }
       case 'config.scan': return { ok: true, ...ts.scanConfiguration() };
-      case 'config.import': return { ok: true, ...ts.importConfiguration(p.confirmed, p.fingerprint) };
+      case 'config.import': return { ok: true, ...ts.importConfiguration(p.confirmed, p.fingerprint, p.sourceIds) };
       case 'projects.list':
         return { ok: true, projects: ts.listProjects() };
       case 'projects.create': {
@@ -152,11 +279,11 @@ export class ControlServer {
           ...(p.readRoots !== undefined ? { readRoots: p.readRoots } : {}),
           ...(p.isolatedChecks !== undefined ? { isolatedChecks: p.isolatedChecks } : {}),
         };
-        const s = ts.createMainSession({
+        const s = await ts.createDispatchedSession({
           projectId: p.projectId, title: p.title ?? '外部任务', prompt: p.prompt, scope: scopeInput,
           scopeSource: 'control',
           background:p.background, clientRequestId:p.clientRequestId,
-          agentId: p.agentId ?? 'claude-code', model: p.model, providerId: p.providerId, mockScript: p.mockScript,
+          agentId: p.agentId ?? 'claude-code', model: p.model, providerId: p.providerId, reasoningLevel:p.reasoningLevel, mockScript: p.mockScript,
         });
         return { ok: true, task: s };
       }

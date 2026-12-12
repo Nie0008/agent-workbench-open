@@ -131,6 +131,9 @@ function safeProjectListing(command: string, cwd: string): string | undefined {
 
 export function classifyBashInput(input: any, cwd: string): BashClassification {
   const command = typeof input?.command === 'string' ? input.command : '';
+  if ((input?.cwd !== undefined && (typeof input.cwd !== 'string' || path.resolve(input.cwd) !== path.resolve(cwd)))
+    || input?.additionalPermissions || input?.networkApprovalContext || input?.argv)
+    return {command, decision:{kind:'ask', reason:'命令含其他工作目录、原生参数或额外权限，需按实际操作确认'}};
   if (input?.dangerouslyDisableSandbox !== undefined && input.dangerouslyDisableSandbox !== false)
     return { command, decision: { kind: 'ask', reason: 'Bash 请求绕过执行器沙箱，不属于任务只读自动放行范围' } };
   const rewrittenCommand = safeProjectListing(command, cwd);

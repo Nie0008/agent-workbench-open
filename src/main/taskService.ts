@@ -8,6 +8,7 @@ import { MemoryService, MEMORY_CONTEXT_HEADER, type MemoryEntryInput, type Memor
 import { TaskWaiter, type WatchTarget } from './scheduler';
 import { CredentialManager, type LocalSourceInput } from './credentials';
 import { ClaudeCodeAdapter } from './adapters/claude';
+import { codexRunnableModels, type CodexModelLevels } from './codexHistory';
 import { CodexAdapter } from './adapters/codex';
 import { DshAdapter } from './adapters/dsh';
 import { GrokAdapter } from './adapters/grok';
@@ -130,7 +131,8 @@ export class TaskService {
   constructor(public store: Store, public credentials: CredentialManager,
     private readonly grokModelProviderList: (refresh?: boolean) => ProviderInfo[] =
       (refresh) => listGrokConfigProviders({ refresh }),
-    private readonly codexModelProviderList: () => ProviderInfo[] = () => listCodexConfigProviders()) {
+    private readonly codexModelProviderList: () => ProviderInfo[] = () => listCodexConfigProviders(),
+    private readonly loadCodexModels: () => Promise<CodexModelLevels> = codexRunnableModels) {
     this.waiter = new TaskWaiter(store);
     this.modelCatalog = new ModelCatalog(store, credentials, () => this.grokModelProviderList(),
       () => this.codexModelProviderList());
@@ -144,7 +146,8 @@ export class TaskService {
       const last = this.store.latestEvent(s.id, true);
       const active = s.status === 'running';
       const lastAt = last?.createdAt ?? s.createdAt;
-      return {taskId:s.id,projectId:s.projectId,parentTaskId:s.parentSessionId,title:s.title,agentId:s.agentId,model:s.model,status:s.status,createdAt:s.createdAt,updatedAt:s.updatedAt,
+      return {taskId:s.id,projectId:s.projectId,parentTaskId:s.parentSessionId,title:s.title,agentId:s.agentId,providerId:s.providerId,model:s.model,status:s.status,createdAt:s.createdAt,updatedAt:s.updatedAt,
+        ...this.taskReasoning(s),
         runtimePresent:this.runtimes.has(s.id) && !this.runtimes.get(s.id)?.ended,lastActivityAt:lastAt,latestEventAt:last?.createdAt??null,lastEventType:last?.type ?? null,
         quietSeconds:Math.max(0,Math.floor((now-Date.parse(lastAt))/1000)),
         suspectedStall:active && now-Date.parse(lastAt)>120000,
@@ -199,6 +202,8 @@ export class TaskService {
       profileId: profile.id, name: profile.name, model: profile.model }));
     const combinations = agents.flatMap((agent) => profiles.filter((profile) =>
       profile.agents.includes(agent.agentId as any)
+        && (agent.agentId !== 'codex' || (sourceMap.get(profile.providerId)?.codexModelProvider === 'openai'
+          && sourceMap.get(profile.providerId)?.model === profile.model))
         && (profile.providerId !== GROK_SUPER_PROVIDER_ID || profile.model !== GROK_SUPER_MODEL || grokSuperConfigAvailable()))
       .map((profile) => ({ agentId: agent.agentId, profileId: profile.id,
         providerId: profile.providerId, model: profile.model })));
@@ -212,7 +217,47 @@ export class TaskService {
       defaultProviderId: this.store.getKV('defaultProviderId') ?? null, defaultTaskCombo };
   }
 
-  saveModelProfile(input: ModelProfileInput) { return this.modelCatalog.save(input); }
+  private codexProbe?: { until: number; result: Promise<CodexModelLevels> };
+
+  private async liveCodexModels(refresh = false) {
+    if (refresh || !this.codexProbe || this.codexProbe.until <= Date.now()) {
+      this.codexProbe = { until: Date.now() + 30_000, result: this.loadCodexModels().catch(() => new Map<string,string[]>()) };
+    }
+    return this.codexProbe.result;
+  }
+
+  async dispatchOptions(refresh = false) {
+    const options = this.agentOptions(refresh);
+    if (!options.sources.some(s => s.codexModelProvider === 'openai')) return options;
+    const models = await this.liveCodexModels(refresh);
+    const combinations = options.combinations.flatMap(c => {
+      if (c.agentId !== 'codex') return [c];
+      const levels = models.get(c.model);
+      const defaultLevel = options.profiles.find(p => p.id === c.profileId)?.reasoningLevel;
+      if (!levels || (defaultLevel && !levels.includes(defaultLevel))) return [];
+      return [{...c, reasoningLevels:levels, reasoningLevel:defaultLevel ?? null}];
+    });
+    const sources = options.sources.map(s => s.codexModelProvider === 'openai'
+      ? {...s, reasoningLevels:models.get(s.model) ?? []} : s);
+    const defaultTaskCombo = combinations.find(c => c.agentId === options.defaultTaskCombo?.agentId
+      && c.profileId === options.defaultTaskCombo.profileId) ?? null;
+    return {...options, combinations, sources, defaultTaskCombo};
+  }
+
+  async saveDispatchedModelProfile(input: ModelProfileInput) {
+    const models = isCodexConfigProviderId(input.providerId) && input.reasoningLevel ? await this.liveCodexModels() : undefined;
+    return this.saveModelProfile(input, models);
+  }
+
+  saveModelProfile(input: ModelProfileInput, models?: CodexModelLevels) {
+    if (isCodexConfigProviderId(input.providerId) && input.reasoningLevel)
+      this.checkCodexEffort(input.model, input.reasoningLevel, models);
+    return this.modelCatalog.save(input);
+  }
+
+  private checkCodexEffort(model: string, level: string, models?: CodexModelLevels) {
+    if (!models?.get(model)?.includes(level)) throw new Error(`Codex 模型 ${model} 不支持所选思考强度，请刷新可用档位`);
+  }
   deleteModelProfile(id: string) { this.modelCatalog.remove(id); return { deleted: id }; }
   importModelProfiles() { return this.modelCatalog.importAvailable(); }
   saveCredentialSource(input: LocalSourceInput) {
@@ -289,13 +334,15 @@ export class TaskService {
     return { ...discovery, fingerprint };
   }
 
-  importConfiguration(confirmed: boolean, fingerprint: string) {
+  importConfiguration(confirmed: boolean, fingerprint: string, sourceIds?: string[]) {
     if (confirmed !== true) throw new Error('导入需要用户明确确认');
     const scan = this.scanConfiguration();
     if (fingerprint !== scan.fingerprint) throw new Error('检测结果已变化，请重新扫描并确认');
     const sources = this.modelCatalog.sourceOptions().filter(s =>
       scan.models.some(m => m.importable && m.id === `provider:${s.providerId}:${s.model}`));
-    const imported = this.modelCatalog.importAvailable(sources.map(s => s.providerId));
+    if (sourceIds !== undefined && (!Array.isArray(sourceIds) || !sourceIds.length
+      || sourceIds.some(id => !sources.some(s => s.providerId === id)))) throw new Error('所选模型来源不在本次扫描结果内');
+    const imported = this.modelCatalog.importAvailable(sourceIds ?? sources.map(s => s.providerId));
     // Native controller metadata is useful without pretending it is an executable binding.
     this.store.setKV('discoveredConfiguration.v1', JSON.stringify(scan));
     return { ...imported, agents: scan.agents.length,
@@ -384,12 +431,17 @@ export class TaskService {
       evidenceRefs:[`task:${task.id}`,`event:seq:${resultEvent.seq}`],requestId:`handoff:${task.id}:${resultEvent.seq}` });
   }
 
+  async createDispatchedSession(input: Parameters<TaskService['createMainSession']>[0]) {
+    const models = input.agentId === 'codex' ? await this.liveCodexModels() : undefined;
+    return this.createMainSession(input, models);
+  }
+
   // ---- 会话创建 ----
   createMainSession(input: {
     projectId: string; title: string; prompt?: string; scope?: TaskScope | Record<string, unknown>;
     scopeSource?: ScopeSource;
-    agentId?: string; model?: string; providerId?: string; mockScript?: string; background?: string; clientRequestId?: string;
-  }): SessionRow {
+    agentId?: string; model?: string; providerId?: string; reasoningLevel?: string; mockScript?: string; background?: string; clientRequestId?: string;
+  }, liveModels?: CodexModelLevels): SessionRow {
     const requestKey = input.clientRequestId ? `create:${input.projectId}:${input.clientRequestId}` : null;
     if (input.clientRequestId && input.clientRequestId.length>200) throw new Error('请求 ID 过长');
     // 范围在创建入口统一校验：未知字段/类型不符直接报错，不做静默修正。
@@ -404,10 +456,11 @@ export class TaskService {
     if (unavailable) throw new Error(unavailable);
     if (scope.readRoots?.length) scope.readRoots = canonicalReadRoots(scope.readRoots);
     // 幂等指纹包含完整范围（fileWrite/bash/network），范围不同即视为不同请求
-    const fingerprint = JSON.stringify([input.projectId,input.title,input.prompt??'',input.agentId??'claude-code',input.model??null,input.providerId??null,scopeFingerprintPart(scope),input.background??'',input.mockScript??null]);
+    const fingerprint = JSON.stringify([input.projectId,input.title,input.prompt??'',input.agentId??'claude-code',input.model??null,input.providerId??null,scopeFingerprintPart(scope),input.background??'',input.mockScript??null,
+      ...(input.reasoningLevel !== undefined ? [input.reasoningLevel] : [])]);
     if (requestKey) {
       const prior=this.store.getKV(requestKey);
-      if (prior) { const record=JSON.parse(prior); if(record.fingerprint!==fingerprint) throw new Error('相同请求 ID 的参数不一致'); return this.store.getSession(record.taskId)!; }
+      if (prior) { const record=JSON.parse(prior); if(record.fingerprint!==fingerprint) throw new Error('相同请求 ID 的参数不一致'); return this.getSession(record.taskId)!; }
     }
     if (input.background != null && (typeof input.background !== 'string' || input.background.length>20000)) throw new Error('任务背景限20000字符');
     const project = this.store.getProject(input.projectId);
@@ -443,8 +496,15 @@ export class TaskService {
       : grokConfigProvider ? grokConfigProvider.model
       : codexConfigProvider ? codexConfigProvider.model
       : this.providerModel(providerId));
+    if (agentId === 'codex' && (!codexConfigProvider?.codexModelProvider || (liveModels && !liveModels.has(model))))
+      throw new Error('Codex 原生登录、配置或模型不可用，请刷新可用组合');
     if (!isMock && !this.isSupportedCombination(agentId, providerId, model))
       throw new Error(`${agentId} 的模型与供应商组合无效；请从模型配置中选择，不会回退到其他模型或端点`);
+    const profile = this.modelCatalog.find(providerId, model);
+    if (input.reasoningLevel !== undefined && (agentId !== 'codex' || typeof input.reasoningLevel !== 'string' || !input.reasoningLevel))
+      throw new Error('单次任务思考强度仅支持 Codex，请选择模型支持的档位');
+    const level = input.reasoningLevel ?? profile?.reasoningLevel;
+    if (agentId === 'codex' && level) this.checkCodexEffort(model, level, liveModels);
     const id = crypto.randomUUID();
     const scopeSource: ScopeSource = input.scopeSource ?? 'legacy';
     const session=this.store.transaction(() => {
@@ -456,9 +516,8 @@ export class TaskService {
     // 范围快照：创建时刻的完整授权与来源进入事件流（append-only，可审计）
     const scopeEv = this.store.appendEvent(id, 'scope', { scope, source: scopeSource, text: `任务授权范围（来源 ${scopeSource}）：${scopeSummary(scope)}` });
     this.broadcast(scopeEv);
-    const profile = this.modelCatalog.find(providerId, model);
     if (profile) this.store.setKV(`modelProfile:${id}`, JSON.stringify({
-      id: profile.id, reasoningLevel: profile.reasoningLevel ?? null, sourceFingerprint: profile.sourceFingerprint ?? null,
+      id: profile.id, reasoningLevel: level ?? null, sourceFingerprint: profile.sourceFingerprint ?? null,
     }));
     if (isMock && input.mockScript) this.store.setKV(`mockScript:${id}`, input.mockScript);
     // A per-task selection only binds this session. Defaults change through explicit settings.
@@ -466,7 +525,7 @@ export class TaskService {
     const snapshot={projectVersion:memory.version,source:memory.source,facts:memory.facts,background:input.background??'',createdAt:new Date().toISOString()};
     this.store.setKV(`background:${id}`,JSON.stringify(snapshot));
     if (requestKey) this.store.setKV(requestKey,JSON.stringify({fingerprint,taskId:id}));
-      return this.store.getSession(id)!;
+      return this.getSession(id)!;
     });
     if (input.prompt) void this.send(id, input.prompt).catch(() => {});
     return session;
@@ -498,7 +557,7 @@ export class TaskService {
     if (savedProfile) {
       const bound = JSON.parse(savedProfile);
       const current = this.modelCatalog.find(s.providerId, s.model);
-      if (!current || current.id !== bound.id || (current.reasoningLevel ?? null) !== bound.reasoningLevel
+      if (!current || current.id !== bound.id || (s.agentId !== 'codex' && (current.reasoningLevel ?? null) !== bound.reasoningLevel)
         || (current.sourceFingerprint ?? null) !== bound.sourceFingerprint)
         return { ok: false, needsProvider: true, error: '此任务绑定的模型配置已改变；请重新绑定后继续，不会静默切换。' };
     }
@@ -561,7 +620,8 @@ export class TaskService {
       if (s.agentId !== 'codex' || !current || current.model !== model) return { ok: false, error: 'Codex 模型配置已更改或该模型不可用，请刷新模型列表。' };
       this.store.bindProvider(sessionId, providerId);
       this.store.updateSession(sessionId, { model: current.model });
-      this.saveModelSnapshot(sessionId, providerId, model);
+      const preserveEffort = s.providerId === providerId && s.model === model;
+      this.saveModelSnapshot(sessionId, providerId, model, preserveEffort);
       const ev = this.store.appendEvent(sessionId, 'notice', { text: `已绑定 ${current.name}。此绑定仅属于本任务。` });
       this.broadcast(ev);
       return { ok: true };
@@ -576,15 +636,31 @@ export class TaskService {
     return { ok: true };
   }
 
-  private saveModelSnapshot(sessionId: string, providerId: string, model: string) {
+  private saveModelSnapshot(sessionId: string, providerId: string, model: string, preserveEffort = false) {
     const profile = this.modelCatalog.find(providerId, model);
     if (!profile) return;
+    const prior = preserveEffort && JSON.parse(this.store.getKV(`modelProfile:${sessionId}`) ?? 'null');
     this.store.setKV(`modelProfile:${sessionId}`, JSON.stringify({ id: profile.id,
-      reasoningLevel: profile.reasoningLevel ?? null, sourceFingerprint: profile.sourceFingerprint ?? null }));
+      reasoningLevel: (prior ? prior.reasoningLevel : profile.reasoningLevel) ?? null, sourceFingerprint: profile.sourceFingerprint ?? null }));
   }
 
   listSessions(projectId: string) { return this.store.listSessions(projectId); }
-  getSession(sessionId: string) { return this.store.getSession(sessionId); }
+  activeSessions() { return this.store.activeSessions(); }
+  hasPendingRuntimeStarts() { return this.runtimeLocks.size > 0; }
+  resumingRuntimeIds() {
+    return [...this.runtimes].filter(([id, runtime]) => !runtime.ended && this.store.getSession(id)?.status === 'resuming')
+      .map(([id]) => id);
+  }
+  private taskReasoning(session: SessionRow): Pick<SessionRow, 'reasoningLevel' | 'effectiveReasoningLevel'> {
+    if (session.agentId !== 'codex') return {};
+    const snapshot = JSON.parse(this.store.getKV(`modelProfile:${session.id}`) ?? 'null');
+    return {reasoningLevel:snapshot?.reasoningLevel ?? null, effectiveReasoningLevel:this.store.getKV(`codexEffort:${session.id}`)};
+  }
+
+  getSession(sessionId: string) {
+    const session = this.store.getSession(sessionId);
+    return session && {...session, ...this.taskReasoning(session)};
+  }
   listSubtasks(parentSessionId: string) { return this.store.listSubtasks(parentSessionId); }
   listEvents(sessionId: string, sinceSeq = 0) { return this.store.listEvents(sessionId, sinceSeq); }
 
@@ -1013,7 +1089,6 @@ export class TaskService {
   private async policyCheck(session: SessionRow, toolName: string, input: any,
       ctx?: PermissionContext): Promise<{ behavior: 'allow' | 'deny'; message?: string; updatedInput?: Record<string, unknown> }> {
     const dbg = (msg: string) => { if (process.env.WORKBENCH_DEBUG) console.error(`[perm] ${toolName} ${msg}`); };
-    dbg(`input=${JSON.stringify(input).slice(0, 120)}`);
     if (session.agentId === 'mock') return { behavior: 'allow' };
     if (WORKBENCH_TOOLS.some((tool) => toolName === `mcp__workbench__${tool}` || toolName === `workbench__${tool}`))
       return { behavior: 'allow' };
@@ -1126,13 +1201,17 @@ export class TaskService {
       if (session.agentId !== 'mock') firstText = `任务授权范围：${scopeSummary(parseScopeJson(session.scopeJson))}。\n对应文件工具可用时，读取优先用 Read/Grep/Glob/LS，项目文件修改优先用 Edit/Write；缺少工具时，Bash 仍须按任务范围核验授权。额外只读目录不授予写入或 Bash 权限。\n\n${firstText}`;
       const adapter = this.adapterFor(session);
       const env = this.buildEnv(session) ?? {};
+      const effort = this.taskReasoning(session);
       const opts: AgentSessionOpts = {
         taskId: session.id,
+        scope: parseScopeJson(session.scopeJson),
+        ...(session.agentId === 'codex' ? { codexModelProvider: this.codexModelProviderList().find(p => p.providerId === session.providerId)?.codexModelProvider } : {}),
         providerId: session.providerId ?? undefined,
         allowDelegation: session.kind === 'main',
         cwd: session.cwd,
         model: session.model,
-        reasoningLevel: this.modelCatalog.find(session.providerId ?? '', session.model)?.reasoningLevel,
+        reasoningLevel: session.agentId === 'codex' ? effort.reasoningLevel ?? effort.effectiveReasoningLevel ?? undefined
+          : this.modelCatalog.find(session.providerId ?? '', session.model)?.reasoningLevel,
         env,
         ...(session.agentId === 'claude-code' && parseScopeJson(session.scopeJson).isolatedChecks ? {
           systemPromptAppend: `本任务已授权的隔离检查命令：${parseScopeJson(session.scopeJson).isolatedChecks!.commands.join('；')}。构建或测试请调用 mcp__workbench__run_isolated_check，并传入清单中的精确命令。普通 Bash 不会因此获得宿主执行授权。`,
@@ -1254,6 +1333,13 @@ export class TaskService {
     if (activity) rt?.timer?.refresh();
     switch (e.kind) {
       case 'system':
+        if (e.codexBinding) {
+          if (e.codexBinding.effectiveReasoningLevel) this.store.setKV(`codexEffort:${sessionId}`, e.codexBinding.effectiveReasoningLevel);
+          const action = e.codexBinding.resumed ? '恢复' : '启动';
+          const level = e.codexBinding.effectiveReasoningLevel;
+          const text = `Codex 原生线程已${action}${level ? `，思考强度 ${level}` : ''}`;
+          this.broadcast(this.store.appendEvent(sessionId, 'notice', {text, ...e.codexBinding, model:e.model, nativeSessionId:e.nativeSessionId}));
+        }
         if (e.nativeSessionId) this.store.updateSession(sessionId, { nativeSessionId: e.nativeSessionId });
         if (session.status === 'resuming') this.setStatus(sessionId, 'running');
         break;

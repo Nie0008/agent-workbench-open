@@ -5,6 +5,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
 import * as http from 'node:http';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { workbenchDataDir } from '../paths';
 
 interface Control { port: number; token: string; }
@@ -28,16 +31,39 @@ function loadControl(): Control | null {
   } catch { return null; }
 }
 
-function rpc(method: string, params: any, caller?: Record<string, unknown>): Promise<any> {
+// Persistently registered stdio bridges can outlive the service or an upgrade.
+let starting: Promise<unknown> | undefined;
+async function rpc(method: string, params: any, caller?: Record<string, unknown>) {
+  const mayStart = ci < 0 && !parentTaskId;
+  try {
+    return await request(method, params, caller);
+  } catch (error: any) {
+    // Retry only when no connection was made. Once a write may have reached
+    // the service, its request ID is the caller's recovery mechanism.
+    if (!mayStart || !['ENOENT', 'ECONNREFUSED'].includes(error.code))
+      return { ok: false, error: error.message };
+    try {
+      const here = path.dirname(fileURLToPath(import.meta.url));
+      const cli = path.join(path.basename(here) === 'mcp' ? path.dirname(here) : here, 'cli.js');
+      starting ??= promisify(execFile)(process.execPath, [cli, 'start'], {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 25_000, windowsHide: true,
+      }).finally(() => { starting = undefined; });
+      await starting;
+      return await request(method, params, caller);
+    } catch (failure: any) { return { ok: false, error: failure.message }; }
+  }
+}
+
+function request(method: string, params: any, caller?: Record<string, unknown>): Promise<any> {
   const control = loadControl();
-  if (!control) return Promise.resolve({ ok: false, error: '工作台应用未运行（未找到 control.json）。请先启动 Agent Workbench。' });
-  return new Promise((resolve) => {
+  if (!control) return Promise.reject(Object.assign(new Error('调度服务未运行或 control.json 无效'), { code: 'ENOENT' }));
+  return new Promise((resolve, reject) => {
     const body = JSON.stringify({ method, params, caller });
     const req = http.request({
       host: '127.0.0.1', port: control.port, method: 'POST', path: '/v1/rpc',
       agent: false,   // 短连接：不保留 keep-alive 套接字
       headers: { 'content-type': 'application/json', authorization: `Bearer ${control.token}`, 'content-length': Buffer.byteLength(body) },
-      timeout: method === 'tasks.wait' ? 25000 : 15000,
+      timeout: ['agents.options','task.create'].includes(method) ? 40_000 : method === 'tasks.wait' ? 25000 : 15000,
     }, (res) => {
       let data = '';
       res.on('data', (d) => data += d);
@@ -45,7 +71,7 @@ function rpc(method: string, params: any, caller?: Record<string, unknown>): Pro
         try { resolve(JSON.parse(data)); } catch { resolve({ ok: false, error: '控制通道响应解析失败' }); }
       });
     });
-    req.on('error', (e) => resolve({ ok: false, error: `控制通道连接失败: ${e.message}（工作台可能未运行）` }));
+    req.on('error', reject);
     req.on('timeout', () => { req.destroy(); resolve({ ok: false, error: '控制通道超时' }); });
     req.end(body);
   });
@@ -91,6 +117,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         agentId:{type:'string',enum:['claude-code','codex','dsh','grok','zcode']}, model:{type:'string'}, providerId:{type:'string'},
+        reasoningLevel:{type:'string',description:'Codex 本任务的思考强度，从所选组合的 reasoningLevels 选择。省略时采用模型配置，再继承 Codex 设置。'},
         background:{type:'string',maxLength:20000}, clientRequestId:{type:'string',maxLength:200},
         projectId: { type: 'string' },
         title: { type: 'string' },
@@ -159,7 +186,7 @@ async function callTool(name: string, args: any, rpcId: unknown): Promise<any> {
   let r: any;
   if (parentTaskId) {
     switch (name) {
-      case 'delegate_task': r = await rpc('agent.delegate', { parentTaskId, ...args }); break;
+      case 'delegate_task': r = await rpc('agent.delegate', { ...args, parentTaskId }); break;
       case 'list_subtasks': r = await rpc('agent.subtasks.list', { parentTaskId }); break;
       case 'read_task_result': r = await rpc('agent.subtask.result', { parentTaskId, taskId: args?.task_id }); break;
       case 'append_task_message': r = await rpc('agent.subtask.append', { parentTaskId, taskId: args?.task_id, message: args?.message, clientMsgId: args?.client_msg_id }); break;

@@ -8,6 +8,7 @@ import {Store} from '../src/main/store';
 import {CredentialManager} from '../src/main/credentials';
 import {TaskService} from '../src/main/taskService';
 import {registerIpc} from '../src/main/ipc';
+import {invokeDesktopChannel} from '../src/main/desktopBridge';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'awb-board-e2e-'));
 console.log(JSON.stringify({pid:process.pid,startedAt:new Date().toISOString(),cwd:process.cwd(),dataDir:root,purpose:'isolated project board UI and IPC'}));
@@ -24,7 +25,7 @@ let win:BrowserWindow|undefined,store:Store|undefined,service:TaskService|undefi
  service.createProject(fixture,'模拟项目');
  let calls=0;globalThis.fetch=async()=>{calls++;return calls===1?({ok:false,status:503} as any):({ok:true,json:async()=>({content:[{type:'text',text:JSON.stringify({type:'development',stage:'研发实现',text:'模拟摘要：研发实现，继续开发。',evidence:['doc:README.md']})}]})} as any);};
  win=new BrowserWindow({show:false,webPreferences:{preload:path.resolve('dist/preload/preload.cjs'),sandbox:true,contextIsolation:true}});
- registerIpc(service,()=>win!,root);await win.loadFile(path.resolve('dist/renderer/index.html'));
+ registerIpc(()=>win!,root,()=>false,async(channel,payload,origin)=>{try{return {ok:true,data:await invokeDesktopChannel(service!,channel,payload,{permissionOrigin:origin})};}catch(error:any){return {ok:false,error:String(error?.message??error)};}});await win.loadFile(path.resolve('dist/renderer/index.html'));
  const js=(s:string)=>win!.webContents.executeJavaScript(s);
  const wait=async(s:string)=>{for(let i=0;i<200;i++){if(await js(s))return;await new Promise(r=>setTimeout(r,100));}throw Error('页面状态超时：'+s+'；页面内容：'+await js('document.body.innerText.slice(0,3000)'));};
  const click=async(text:string)=>{await wait(`!![...document.querySelectorAll('button')].find(x=>x.textContent.trim()===${JSON.stringify(text)} && !x.disabled)`);await js(`(()=>{const b=[...document.querySelectorAll('button')].find(x=>x.textContent.trim()===${JSON.stringify(text)});b.click();})()`);};

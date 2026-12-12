@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { registerIpc } from '../src/main/ipc';
+import { invokeDesktopChannel } from '../src/main/desktopBridge';
 import { TaskService } from '../src/main/taskService';
 import { Store } from '../src/main/store';
 import { CredentialManager } from '../src/main/credentials';
@@ -32,7 +33,10 @@ try {
     } });
     windows.push(win); await win.loadFile(html);
   }
-  registerIpc(service, () => windows[0], dir);
+  registerIpc(() => windows[0], dir, () => false, async (channel, payload, origin) => {
+    try { return { ok: true, data: await invokeDesktopChannel(service!, channel, payload, { permissionOrigin: origin }) }; }
+    catch (error: any) { return { ok: false, error: String(error?.message ?? error) }; }
+  });
   const result = (service as any).requestPermission(task, 'Bash', { command: 'echo fixture' });
   const pending = service.listPendingPermissions(task.id).permissions![0];
   const invoke = (win: BrowserWindow, data: unknown) => win.webContents.executeJavaScript(

@@ -1,6 +1,7 @@
 // Optional macOS GUI check. Uses an isolated database and never calls a model.
 // PLAYWRIGHT_MODULE=/absolute/path/to/playwright node scripts/test-desktop.mjs [packaged executable] [result.json]
 import assert from 'node:assert/strict';
+import { stopIsolatedService } from './tests/stop-isolated-service.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -60,7 +61,9 @@ try {
     return next;
   };
   page = await currentPage();
-  const { port, token, pid } = JSON.parse(fs.readFileSync(path.join(dataDir, 'control.json'), 'utf8'));
+  const pid = electron.process().pid;
+  const { port, token, pid: servicePid } = JSON.parse(fs.readFileSync(path.join(dataDir, 'control.json'), 'utf8'));
+  assert.notEqual(pid,servicePid,'desktop and service have separate process lifetimes');
   const rawRpc = async (method, params = {}) => {
     const response = await fetch(`http://127.0.0.1:${port}`, {
       method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
@@ -122,6 +125,7 @@ try {
   const pollingCount = () => (fs.readFileSync(path.join(dataDir, 'main.log'), 'utf8').match(/\[ipc\] tasks\.progress 完成/g) || []).length;
   assert.equal((await state()).trayReady, true);
   await until(async () => (await state()).windowVisible, 'initial window');
+  await page.getByRole('button', { name: '任务视图', exact: true }).click();
   await until(async () => pollingCount() > 0, 'initial board refresh');
   await page.getByRole('textbox', { name: '搜索项目或任务' }).fill('retained board search');
   await page.getByRole('button', { name: '进入工作区', exact: true }).click();
@@ -235,7 +239,7 @@ try {
   await until(() => duplicate.exitCode !== null, 'duplicate instance exits');
   assert.equal(duplicate.exitCode, 0);
   await until(async () => (await state()).windowVisible && !(await state()).windowMinimized, 'duplicate launch reopens');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, 'control.json'), 'utf8')).pid, pid);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dataDir, 'control.json'), 'utf8')).pid, servicePid);
   assert.equal(await electron.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1);
   page = await currentPage();
   assert.equal(await page.locator('.composer textarea').inputValue(), 'unsent conversation draft');
@@ -433,5 +437,6 @@ try {
 } finally {
   if (duplicate && duplicate.exitCode === null) duplicate.kill();
   if (electron) await electron.close();
+  await stopIsolatedService(dataDir,path.join(appRoot,'dist/main/cli.js'));
   fs.rmSync(dataDir, { recursive: true, force: true });
 }

@@ -3,60 +3,24 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import * as http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { workbenchDataDir } from './paths';
 import { findExecutable } from './configDiscovery';
+import { ensureService, serviceRpc, waitForServiceExit } from './serviceClient';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const controlFile = path.join(workbenchDataDir(), 'control.json');
 const args = process.argv.slice(2);
 const command = args.shift() ?? '--help';
 function output(value: unknown) { process.stdout.write(JSON.stringify(value, null, 2) + '\n'); }
 
-async function rpc(method: string, params: unknown = {}, timeout = 25000): Promise<any> {
-  const c = JSON.parse(fs.readFileSync(controlFile, 'utf8'));
-  if (!Number.isInteger(c.port) || c.port < 1 || c.port > 65535 || typeof c.token !== 'string') throw new Error('控制通道文件无效');
-  return new Promise((resolve, reject) => {
-    const body = JSON.stringify({ method, params });
-    const req = http.request({host:'127.0.0.1',port:c.port,path:'/v1/rpc',method:'POST',agent:false,
-      headers:{authorization:`Bearer ${c.token}`,'content-type':'application/json','content-length':Buffer.byteLength(body)},timeout}, res => {
-      let data=''; res.on('data',d=>{data+=d;if(data.length>8*1024*1024)req.destroy(new Error('响应过大'));});
-      res.on('end',()=>{try { if(res.statusCode!==200)throw new Error(`控制通道 HTTP ${res.statusCode}`);resolve(JSON.parse(data)); } catch(e){reject(e);} });
-    });
-    req.on('error',reject);req.on('timeout',()=>req.destroy(new Error('控制通道超时')));req.end(body);
-  });
-}
 async function checked(method: string, params: unknown = {}) {
-  const value = await rpc(method,params);
+  const value = await serviceRpc(method,params);
   if(value.ok!==true)throw new Error(value.error ?? '调用失败');
   return value;
 }
 
-async function ensureRunning() {
-  try { await checked('app.info');return; } catch { /* stale control file or first launch */ }
-  const root = path.resolve(here,'../..');
-  const candidates = process.platform==='darwin'
-    ? [path.resolve(here,'../../../../MacOS/Electron'),path.join(root,'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron')]
-    : [path.resolve(here,'../../../../electron.exe'),path.join(root,'node_modules/electron/dist/electron.exe')];
-  const executable = process.env.WORKBENCH_APP_EXECUTABLE || candidates.find(f=>fs.existsSync(f));
-  if(!executable)throw new Error('找不到 Workbench 应用，请重新安装或设置 WORKBENCH_APP_EXECUTABLE');
-  const env: NodeJS.ProcessEnv = {...process.env,WORKBENCH_START_HIDDEN:'1'};
-  delete env.ELECTRON_RUN_AS_NODE;
-  // A packaged runtime loads resources/app itself; source checkouts need their package root.
-  const appArgs = fs.existsSync(path.join(root,'node_modules/electron')) ? [root] : [];
-  const child=spawn(executable,appArgs,{env,cwd:os.homedir(),detached:true,stdio:'ignore'});
-  let launchError: Error | undefined;child.on('error',e=>{launchError=e;});child.unref();
-  const deadline=Date.now()+20000;
-  while(Date.now()<deadline){
-    if(launchError)throw launchError;
-    try { await rpc('app.info',{},500).then(r=>{if(!r.ok)throw new Error(r.error);});return; } catch { /* app initializes its store */ }
-    await new Promise(resolve=>setTimeout(resolve,150));
-  }
-  throw new Error(`后台启动超时；检查 ${path.join(workbenchDataDir(),'main.log')}`);
-}
 
 async function callTool(name: string) {
   if(!/^\w+$/.test(name))throw new Error('需要工具名称');
@@ -67,13 +31,13 @@ async function callTool(name: string) {
   if(Buffer.byteLength(input)>1024*1024)throw new Error('参数超过 1 MiB');
   const value=JSON.parse(input);
   if(!value || typeof value!=='object' || Array.isArray(value))throw new Error('工具参数必须是 JSON 对象');
-  await ensureRunning();
+  await ensureService();
   await new Promise<void>((resolve,reject)=>{
     const child=spawn(process.execPath,[path.join(here,'mcp/entry.js')],
       {env:{...process.env,ELECTRON_RUN_AS_NODE:'1'},stdio:['pipe','pipe','inherit']});
     let buffer='',done=false;
     const finish=(error?:Error)=>{if(done)return;done=true;clearTimeout(timer);child.stdin.end();child.kill();error?reject(error):resolve();};
-    const timer=setTimeout(()=>finish(new Error('工具调用超时')),30000);
+    const timer=setTimeout(()=>finish(new Error('工具调用超时')),['workbench_list_agent_options','workbench_create_task'].includes(name) ? 45000 : 30000);
     child.on('error',finish);child.on('exit',()=>{if(!done)finish(new Error('工具入口提前退出'));});
     child.stdout.on('data',chunk=>{
       buffer+=chunk;if(buffer.length>8*1024*1024){finish(new Error('响应过大'));return;}
@@ -139,26 +103,38 @@ function connect(client: string) {
 async function main() {
   switch(command){
     case '--help':case 'help':
-      process.stdout.write('Agent Workbench\n  setup [--noninteractive]  扫描并询问导入\n  scan [--json]            只读扫描 Agent / 模型配置\n  connect dsh|codex|claude-code  接入指定主控\n  start | status          启动后台 / 查询状态\n  mcp                     标准 stdio MCP\n  call TOOL [--args-file FILE]  调用同一工具（也接受 stdin JSON）\n');return;
+      process.stdout.write('Agent Workbench\n  setup [--noninteractive | --source ID --yes]  扫描并导入选定模型\n  scan [--json]            只读扫描 Agent / 模型配置\n  connect dsh|codex|claude-code  接入指定主控\n  start | status | stop   启动、查询或停止后台调度服务\n  mcp                     标准 stdio MCP\n  call TOOL [--args-file FILE]  调用同一工具（也接受 stdin JSON）\n');return;
     case 'status':
-      try{output({...await checked('app.info'),running:true,dataDir:workbenchDataDir()});}catch{output({ok:true,running:false,dataDir:workbenchDataDir()});}return;
+      { const state = await serviceRpc('app.info', {}, 1200);
+        output({ ...state, running: state.ok === true && state.serviceMode === true, dataDir: workbenchDataDir() }); }
+      return;
     case 'connect':connect(args[0]);return;
     case 'call':await callTool(args.shift() ?? '');return;
-    case 'start':await ensureRunning();output({ok:true,running:true});return;
-    case 'mcp':await ensureRunning();await import('./mcp/entry');return;
+    case 'start':await ensureService();output({ok:true,running:true});return;
+    case 'stop': {
+      const stopped = await serviceRpc('service.stop', {}, 25000);
+      if (stopped.ok !== true) throw new Error(stopped.error ?? '无法停止调度服务');
+      if (!await waitForServiceExit()) throw new Error('停止请求已接受，但后台服务尚未退出');
+      output({ok:true,running:false});return;
+    }
+    case 'mcp':await ensureService();await import('./mcp/entry');return;
     case 'scan':case 'setup':{
-      await ensureRunning();const scan=await checked('config.scan');
+      await ensureService();const scan=await checked('config.scan');
       if(command==='scan'){output(scan);return;}
       process.stdout.write('检测结果（不显示密钥）：\n');
       for(const agent of scan.agents)process.stdout.write(`  ${agent.name}：${agent.executable?'CLI 已安装':agent.configPath?'发现配置，CLI 未找到':'未找到 CLI 或配置'}\n`);
       for(const model of scan.models)process.stdout.write(`  ${model.name} (${model.model})：${model.importable?'可导入为执行模型':'主控模型记录；尚无执行绑定'}\n`);
       for(const warning of scan.warnings)process.stdout.write(`  ${warning}\n`);
-      let confirmed=false;
-      if(!args.includes('--noninteractive') && process.stdin.isTTY){
+      const sourceIdx = args.indexOf('--source');
+      const sourceId = sourceIdx < 0 ? undefined : args[sourceIdx + 1];
+      if (sourceIdx >= 0 && !scan.models.some((m:any) => m.importable && m.id === `provider:${sourceId}:${m.model}`))
+        throw new Error('所选来源不在扫描结果内');
+      let confirmed = !!sourceId && args.includes('--yes') && !args.includes('--noninteractive');
+      if(!confirmed && !args.includes('--noninteractive') && process.stdin.isTTY){
         const rl=createInterface({input:process.stdin,output:process.stdout});
         try{confirmed=/^(y|yes|是)$/i.test((await rl.question('是否导入这些配置？密钥留在原来源，现有默认项保持不变 [y/N] ')).trim());}finally{rl.close();}
       }
-      if(confirmed){const imported=await checked('config.import',{confirmed:true,fingerprint:scan.fingerprint});process.stdout.write(`已导入 ${imported.added} 个执行模型，并保存检测到的主控配置记录。\n`);}
+      if(confirmed){const imported=await checked('config.import',{confirmed:true,fingerprint:scan.fingerprint,...(sourceId ? {sourceIds:[sourceId]} : {})});process.stdout.write(`已导入 ${imported.added} 个执行模型，并保存检测到的主控配置记录。\n`);}
       else process.stdout.write('未导入。需要时运行 workbench setup，或在模型管理中手动导入。\n');
       process.stdout.write('接入主控：workbench connect dsh | claude-code | codex\n通用接入：workbench mcp；Skill 位于安装包 skills/agent-workbench/SKILL.md\n');return;
     }

@@ -1,7 +1,7 @@
 {
   "name": "agent-workbench",
   "productName": "Agent Workbench",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "多 Agent 桌面工作台：标准 MCP / 命令主控，Claude Code、Grok、DSH、ZCode、Codex 调度",
   "main": "dist/main/main.js",

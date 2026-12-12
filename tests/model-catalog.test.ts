@@ -210,7 +210,7 @@ test('Codex native config is exclusive to the Codex executor and does not inheri
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-codex-catalog-'));
   const store = new Store(path.join(root, 'wb.db'));
   const source = { providerId: 'codex-config:gpt-5.1:0123456789abcdef', name: 'Codex 配置 gpt-5.1',
-    baseUrl: '', model: 'gpt-5.1', isCurrent: false };
+    baseUrl: '', model: 'gpt-5.1', isCurrent: false, codexModelProvider:'openai' };
   const service = new TaskService(store, new CredentialManager(path.join(root, 'missing.db'), { ttlMs: 0 }),
     () => [], () => [source]);
   try {
@@ -228,4 +228,46 @@ test('Codex native config is exclusive to the Codex executor and does not inheri
   } finally {
     service.shutdown(); store.close(); fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('Codex MCP selection requires a saved native profile and a live account model while preserving idempotent retries', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-codex-dispatch-'));
+  const store = new Store(path.join(dir, 'tasks.db'));
+  const source = {providerId:'codex-config:test:0123456789abcdef', codexModelProvider:'openai',
+    model:'test', name:'Codex test', baseUrl:''};
+  const service = new TaskService(store, new CredentialManager(path.join(dir,'missing')), () => [],
+    () => [source], async () => new Map(available.map(model => [model, ['low','high']])));
+  let available = ['test'];
+  try {
+    const projectId = service.createProject(dir).id;
+    const input = {projectId, title:'test', agentId:'codex', providerId:source.providerId, model:'test', clientRequestId:'request-1'};
+    assert.deepEqual((await service.dispatchOptions()).combinations, []);
+    service.modelCatalog.importAvailable([source.providerId]);
+    const [combo] = (await service.dispatchOptions()).combinations;
+    assert.deepEqual(combo, {agentId:'codex', model:'test', providerId:source.providerId, profileId:service.modelCatalog.list()[0].id,
+      reasoningLevels:['low','high'], reasoningLevel:null});
+    const task = await service.createDispatchedSession(input);
+    assert.equal(service.progress(projectId).tasks[0].providerId, source.providerId);
+    const profile = service.modelCatalog.list()[0];
+    await assert.rejects(service.saveDispatchedModelProfile({...profile, reasoningLevel:'max'}), /思考强度/);
+    await service.saveDispatchedModelProfile({...profile, reasoningLevel:'high'});
+    const inheritsProfile = await service.createDispatchedSession({...input,clientRequestId:'profile'});
+    const override = await service.createDispatchedSession({...input,clientRequestId:'override',reasoningLevel:'low'});
+    assert.equal(inheritsProfile.reasoningLevel,'high');
+    assert.equal(override.reasoningLevel,'low');
+    assert.equal(override.effectiveReasoningLevel,null);
+    await assert.rejects(service.createDispatchedSession({...input,clientRequestId:'override',reasoningLevel:'high'}), /请求 ID/);
+    await assert.rejects(service.createDispatchedSession({...input,clientRequestId:'bad',reasoningLevel:'max'}), /思考强度/);
+    await service.saveDispatchedModelProfile({...profile, reasoningLevel:''});
+    assert.equal(service.resolveSessionProvider(inheritsProfile.id).ok,true);
+    assert.equal(service.getSession(inheritsProfile.id)?.reasoningLevel,'high');
+    assert.equal(service.getSession(task.id)?.reasoningLevel,null);
+    assert.equal(service.bindSessionProvider(override.id, source.providerId, 'test').ok,true);
+    assert.equal(service.progress(projectId).tasks.find(t => t.taskId === override.id)?.reasoningLevel,'low');
+    available = [];
+    assert.deepEqual((await service.dispatchOptions(true)).combinations, []);
+    assert.equal((await service.createDispatchedSession(input)).id, task.id);
+    await assert.rejects(service.createDispatchedSession({...input, clientRequestId:'request-2'}), /不可用/);
+    assert.equal(store.listSessions(projectId).length, 3);
+  } finally { await service.shutdown(); store.close(); fs.rmSync(dir,{recursive:true,force:true}); }
 });

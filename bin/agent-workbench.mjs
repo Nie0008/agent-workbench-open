@@ -86,23 +86,6 @@ async function connect() {
   };
 }
 
-async function ensureRunning(client) {
-  try { return await client.call('workbench_list_projects'); }
-  catch (error) {
-    if (!String(error.message).includes('未运行')) throw error;
-  }
-  if (!fs.existsSync(cliEntry)) throw new Error('Workbench startup command is missing; rebuild or reinstall the application');
-  await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cliEntry, 'start'], { env: runtimeEnv, stdio: ['ignore', 'ignore', 'pipe'] });
-    let stderr = '';
-    const timer = setTimeout(() => { child.kill(); reject(new Error('Workbench startup timed out')); }, 25_000);
-    child.stderr.on('data', data => { stderr = (stderr + data).slice(-4096); });
-    child.on('error', error => { clearTimeout(timer); reject(error); });
-    child.on('exit', code => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(stderr.trim() || 'Workbench startup failed')); });
-  });
-  return client.call('workbench_list_projects');
-}
-
 async function main() {
   const [command, ...args] = process.argv.slice(2);
   if (!command || command === '--help' || command === 'help') { console.log(usage); return; }
@@ -121,14 +104,12 @@ async function main() {
   const client = await connect();
   try {
     if (command === 'agents') {
-      await ensureRunning(client);
       const options = await client.call('workbench_list_agent_options');
       console.log(JSON.stringify({ combinations: options.combinations, defaultTaskCombo: options.defaultTaskCombo }, null, 2));
       return;
     }
     if (command === 'result') {
       if (args.length !== 1) throw new Error(usage);
-      await ensureRunning(client);
       console.log(JSON.stringify((await client.call('workbench_read_task_result', { taskId: args[0] })).result, null, 2));
       return;
     }
@@ -139,7 +120,7 @@ async function main() {
     if (!fs.statSync(projectRoot).isDirectory()) throw new Error('--project must be a directory');
     const prompt = options['--prompt-file'] ? fs.readFileSync(options['--prompt-file'], 'utf8') : options['--prompt'];
     if (!prompt.trim() || prompt.length > 100_000) throw new Error('Prompt must contain 1–100000 characters');
-    const known = await ensureRunning(client);
+    const known = await client.call('workbench_list_projects');
     const selected = options['--agent'] ? null : (await client.call('workbench_list_agent_options')).defaultTaskCombo;
     const existing = known.projects.find((item) => item.rootPath === projectRoot);
     const project = existing ?? (await client.call('workbench_create_project', { rootPath: projectRoot })).project;
@@ -171,7 +152,7 @@ async function main() {
         }
       }
       if (update.events?.some((event) => event.type === 'permission_request' || event.type === 'conflict')) {
-        console.error(`Task ${taskId} needs attention in Workbench. Run agent-workbench result ${taskId} later.`);
+        console.error(`Task ${taskId} needs attention. Check the task and its pending permissions through MCP or the desktop. Run agent-workbench result ${taskId} later.`);
         process.exitCode = 2;
         return;
       }

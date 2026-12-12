@@ -14,7 +14,7 @@ fs.mkdirSync(path.join(root, 'dist/main'), { recursive: true });
 
 await esbuild.build({
   ...common,
-  entryPoints: ['main.ts', 'cli.ts', 'mcp/entry.ts'].map(f => path.join(root, 'src/main', f)),
+  entryPoints: ['main.ts', 'cli.ts', 'daemon.ts', 'mcp/entry.ts'].map(f => path.join(root, 'src/main', f)),
   outdir: path.join(root, 'dist/main'),
   format: 'esm',
   platform: 'node',

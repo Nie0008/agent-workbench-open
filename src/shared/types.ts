@@ -77,6 +77,8 @@ export interface MemoryInjectionSnapshot {
 }
 
 export interface SessionRow {
+  reasoningLevel?: string | null;
+  effectiveReasoningLevel?: string | null;
   id: string;
   projectId: string;
   kind: SessionKind;
@@ -116,6 +118,8 @@ export interface ProviderInfo {
   isCurrent?: boolean;
   authMode?: 'api_key' | 'auth_token';
   importedFromCcSwitchId?: string;
+  codexModelProvider?: string;
+  reasoningLevels?: string[];
 }
 
 export type ModelAgentId = 'claude-code' | 'grok' | 'dsh' | 'zcode' | 'codex';
@@ -138,7 +142,7 @@ export interface AdapterDescriptor {
 // Agent 适配器接口：所有 Agent（真实/模拟）实现同一能力面
 export type AdapterEvent =
   | { kind: 'activity' } // Progress signal only; never carries private reasoning text.
-  | { kind: 'system'; nativeSessionId?: string; model?: string }
+  | { kind: 'system'; nativeSessionId?: string; model?: string; codexBinding?: {providerId:string; modelProvider:string; resumed:boolean; effectiveReasoningLevel:string | null} }
   | { kind: 'text_delta'; text: string }
   | { kind: 'assistant_message'; text: string }
   | { kind: 'tool_use'; toolUseId: string; name: string; input: any }

@@ -92,12 +92,14 @@ bundle="$tmp/unpacked/agent-workbench"
 grep -Eq '"platform"[[:space:]]*:[[:space:]]*"darwin"' "$bundle/bundle.json" || fail 'Wrong package platform'
 grep -Eq '"arch"[[:space:]]*:[[:space:]]*"'"$arch"'"' "$bundle/bundle.json" || fail 'Wrong package architecture'
 source_app="$bundle/Agent Workbench.app"
-[ -x "$source_app/Contents/MacOS/Electron" ] && [ -f "$source_app/Contents/Resources/app/dist/main/cli.js" ] && [ -f "$source_app/Contents/Resources/app/bin/agent-workbench.mjs" ] || fail 'Incomplete application bundle'
+[ -x "$source_app/Contents/MacOS/Electron" ] && [ -f "$source_app/Contents/Resources/app/dist/main/cli.js" ] && [ -f "$source_app/Contents/Resources/app/dist/main/daemon.js" ] && [ -f "$source_app/Contents/Resources/app/bin/agent-workbench.mjs" ] || fail 'Incomplete application bundle'
 running() {
-  ps -axo command= > "$tmp/processes" || fail 'Unable to inspect running applications'
-  awk -v prefix="$app/Contents/" 'index($0,prefix)>0 { found=1 } END { exit !found }' "$tmp/processes"
+  # A controller may keep an external Node stdio bridge open across upgrades.
+  # Match the executable in this bundle, not the script paths in other processes' arguments.
+  ps -axo comm= > "$tmp/processes" || fail 'Unable to inspect running applications'
+  awk -v prefix="$app/Contents/" '{ sub(/^[[:space:]]+/, "") } index($0,prefix)==1 { found=1 } END { exit !found }' "$tmp/processes"
 }
-running && fail 'Agent Workbench is running. Quit it yourself before installing; no task has been stopped.'
+running && fail 'Agent Workbench is running. Quit the desktop and, for versions with a separate service, run workbench stop when tasks are idle.'
 mkdir -p "$apps" "$bin"
 stage=$(mktemp -d "$apps/.agent-workbench-stage.XXXXXX")
 cp -R "$source_app" "$stage/Agent Workbench.app"

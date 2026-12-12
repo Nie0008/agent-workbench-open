@@ -166,7 +166,7 @@ export class DesktopShell {
       { label: '打开工作台', click: () => { void this.show().catch((error) => this.reportError(String(error))); } },
       { label: '收起到菜单栏', enabled: visible, click: () => { void this.hide(); } },
       { type: 'separator' },
-      { label: '退出 Agent Workbench', click: () => app.quit() },
+      { label: '退出工作台客户端', click: () => app.quit() },
     ]));
   }
 }

@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import type { AgentAdapter, AgentSessionHandle, AgentSessionOpts } from './types';
 import { resolveNodeExecutable, resolveRuntimeExecutable, signalOwnedProcess } from './types';
+import { codexTaskTools, runCodexTool } from './codex-tools';
 import { findExecutable } from '../configDiscovery';
 
 const MAX_LINE_CHARS = 1024 * 1024;
@@ -37,6 +38,8 @@ interface PendingApproval {
 }
 
 export function resolveCodexExecutable(options: { env?: NodeJS.ProcessEnv; home?: string; platform?: NodeJS.Platform } = {}): string | null {
+  if ((options.env ?? process.env).WORKBENCH_CODEX_PATH?.trim())
+    return resolveRuntimeExecutable('codex', 'WORKBENCH_CODEX_PATH', options);
   const extra = [CHATGPT_CODEX, CODEX_APP].filter((candidate) => {
     try { return fs.statSync(candidate).isFile(); } catch { return false; }
   });
@@ -113,7 +116,7 @@ function resolveWorkbenchMcpEntry(): string {
   const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
   const moduleDir = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    path.resolve(process.cwd(), 'dist/main/mcp/entry.js'),
+    path.resolve(moduleDir, 'mcp/entry.js'),
     path.resolve(moduleDir, '../mcp/entry.js'),
     resourcesPath ? path.join(resourcesPath, 'app', 'dist/main/mcp/entry.js') : undefined,
     resourcesPath ? path.join(resourcesPath, 'app.asar', 'dist/main/mcp/entry.js') : undefined,
@@ -178,6 +181,7 @@ export class CodexSession implements AgentSessionHandle {
     this.lastUsage = null;
     this.fatalProtocolError = null;
     this.toolCalls.clear();
+    this.items.clear();
     this.runPromise = this.runTurn(text);
     await Promise.resolve();
   }
@@ -216,23 +220,48 @@ export class CodexSession implements AgentSessionHandle {
         capabilities: { experimentalApi: true, requestAttestation: false },
       });
       this.notify('initialized', {});
-      const config = this.threadConfig();
+      const provider = this.opts.codexModelProvider;
+      if (provider !== 'openai') throw new Error('此 Codex 来源尚无可核验的原生供应商绑定');
+      const {config: local} = await this.request('config/read', {cwd:this.opts.cwd});
+      if (!local || local.openai_base_url || local.model_providers?.openai)
+        throw new Error('Codex 的实际端点与原生模型绑定不符');
+      const disabled = Object.fromEntries(Object.keys(local.mcp_servers ?? {}).map(name => [name, {enabled:false}]));
+      const workbench = this.threadConfig().mcp_servers as Record<string, unknown> | undefined;
+      if (workbench && Object.hasOwn(disabled, 'workbench'))
+        throw new Error('当前 Codex 配置已占用 workbench MCP 名称，无法隔离任务工具');
+      const features = Object.fromEntries(['shell_tool','unified_exec','plugins','apps','hooks','multi_agent_v2',
+        'browser_use','computer_use','code_mode','image_generation','memories','skill_search','request_permissions_tool'].map(k => [k,false]));
       const common = {
-        model: this.opts.model,
-        cwd: this.opts.cwd,
-        approvalPolicy: 'untrusted',
-        sandbox: 'workspace-write',
-        ...(Object.keys(config).length ? { config } : {}),
+        model: this.opts.model, modelProvider: provider, cwd: this.opts.cwd,
+        approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'read-only',
+        config: {features, mcp_servers:{...disabled, ...workbench}, web_search:this.opts.scope?.network ? 'live' : 'disabled',
+          ...(this.opts.reasoningLevel ? {model_reasoning_effort:this.opts.reasoningLevel} : {})},
       };
-      if (this.nativeId) {
-        await this.request('thread/resume', { threadId: this.nativeId, ...common });
-      } else {
-        const started = await this.request('thread/start', common);
-        const threadId = started?.thread?.id ?? started?.threadId;
-        if (typeof threadId !== 'string' || !threadId) throw new Error('Codex 未返回有效 thread id');
-        this.nativeId = threadId;
-      }
-      this.opts.onEvent({ kind: 'system', nativeSessionId: this.nativeId!, model: this.opts.model });
+      const resumed = !!this.nativeId;
+      const reply = resumed
+        ? await this.request('thread/resume', { threadId:this.nativeId, excludeTurns:true, ...common })
+        : await this.request('thread/start', { ...common, allowProviderModelFallback:false, environments:[], dynamicTools:codexTaskTools });
+      const thread = reply?.thread;
+      if (this.opts.reasoningLevel && reply?.reasoningEffort !== this.opts.reasoningLevel)
+        throw new Error('Codex 原生回执的思考强度与任务绑定不符，已停止');
+      if (!thread?.id || (resumed && thread.id !== this.nativeId)
+        || reply.model !== this.opts.model || reply.modelProvider !== provider
+        || reply.sandbox?.type !== 'readOnly' || reply.sandbox.networkAccess !== false
+        || reply.approvalsReviewer !== 'user' || reply.approvalPolicy !== 'on-request'
+        || (!resumed && (!Array.isArray(thread.environments) || thread.environments.length)))
+        throw new Error('Codex 实际线程、模型、供应商或沙箱与任务绑定不符，已停止');
+      // Local config tables merge. Confirm that no inherited server can act as the controller.
+      let cursor: string | null = null;
+      do {
+        const page = await this.request('mcpServerStatus/list', {threadId:thread.id, detail:'toolsAndAuthOnly', limit:100, cursor});
+        if (!Array.isArray(page.data) || page.data.some((server:any) =>
+          !(workbench && server.name === 'workbench' && !server.pluginId) && server.runtimeStatus !== 'disabled'))
+          throw new Error('Codex 线程仍有任务范围外的 MCP 服务，已停止');
+        cursor = page.nextCursor;
+      } while (cursor);
+      this.nativeId = thread.id;
+      this.opts.onEvent({ kind:'system', nativeSessionId:thread.id, model:reply.model,
+        codexBinding:{providerId:this.opts.providerId!, modelProvider:provider, resumed, effectiveReasoningLevel:reply.reasoningEffort ?? null} });
     })().catch((error) => {
       this.sessionPromise = null;
       throw error;
@@ -372,12 +401,37 @@ export class CodexSession implements AgentSessionHandle {
       return;
     }
     try {
+      if (method === 'item/tool/call') {
+        const active = () => params.threadId === this.nativeId && !this.ended && !this.disposed && !this.stopping;
+        let success = false, output: string;
+        try {
+          output = await runCodexTool(this.opts, params, active, async command => {
+            const sandboxPolicy = this.opts.scope?.fileWrite
+              ? {type:'workspaceWrite', writableRoots:[this.opts.cwd], networkAccess:false, excludeTmpdirEnvVar:true, excludeSlashTmp:true}
+              : {type:'readOnly', networkAccess:false};
+            const result = await this.request('command/exec', {command: process.platform === 'win32'
+              ? ['cmd.exe','/d','/c',command] : ['/bin/sh','-c',command], cwd:this.opts.cwd,
+              sandboxPolicy, timeoutMs:60_000, outputBytesCap:64*1024}, 65_000);
+            if (result.exitCode !== 0) throw new Error(`命令退出 ${result.exitCode}：${bounded(result.stderr,1000)}`);
+            return String(result.stdout ?? '') + String(result.stderr ?? '');
+          });
+          success = true;
+        } catch (e:any) { output = redact(e.message, this.opts.env); }
+        this.opts.onEvent({kind:'tool_result', name:params.tool, toolUseId:params.callId, isError:!success,
+          content:success ? '完成' : output});
+        this.respond(id, {result:{success,contentItems:[{type:'inputText',text:output}]}});
+        return;
+      }
       if (method === 'item/commandExecution/requestApproval' || method === 'execCommandApproval') {
         const itemId = itemIdOf(params);
         const item = this.items.get(itemId);
         const toolUseId = (typeof params?.approvalId === 'string' && params.approvalId ? params.approvalId : '')
           || itemId || `codex-${String(id)}`;
-        const input = { command: commandOf(params, item), cwd: params.cwd ?? item?.cwd ?? this.opts.cwd };
+        const cwd = params.cwd ?? item?.cwd ?? this.opts.cwd;
+        const input = {command: commandOf(params, item), cwd,
+          ...(Array.isArray(params.command) ? {argv:params.command} : {}),
+          ...(params.additionalPermissions ? {additionalPermissions:params.additionalPermissions} : {}),
+          ...(params.networkApprovalContext ? {networkApprovalContext:params.networkApprovalContext} : {})};
         const pending = this.beginApproval(id, method, toolUseId);
         this.announceTool(toolUseId, 'Bash', input);
         const allowed = await this.decide(toolUseId, 'Bash', input);
@@ -389,7 +443,7 @@ export class CodexSession implements AgentSessionHandle {
         const item = this.items.get(itemId);
         const changes = fileChangesOf(params, item);
         const changePaths = changes
-          .map((change: any) => (typeof change?.path === 'string' ? change.path.trim() : ''))
+          .flatMap((change: any) => [change?.path, change?.kind?.move_path].filter((p): p is string => typeof p === 'string' && !!p.trim()))
           .filter(Boolean);
         const grantRoot = typeof params.grantRoot === 'string' && params.grantRoot.trim() ? params.grantRoot.trim() : undefined;
         const targetPaths = changePaths.length ? changePaths : (grantRoot ? [grantRoot] : []);
@@ -401,48 +455,18 @@ export class CodexSession implements AgentSessionHandle {
           : { changes };
         const pending = this.beginApproval(id, method, toolUseId);
         this.announceTool(toolUseId, name, input);
-        const allowed = await this.decide(toolUseId, name, input);
+        const allowed = await this.decide(toolUseId, grantRoot ? 'CodexPermission' : name,
+          grantRoot ? {...input, grantRoot} : input);
         this.settleApproval(pending, allowed);
         return;
       }
       if (method === 'item/permissions/requestApproval') {
         const toolUseId = itemIdOf(params) || `codex-${String(id)}`;
         const requested = params.permissions ?? {};
-        const fileSystem = requested.fileSystem ?? {};
-        const stringPaths = (list: unknown): string[] =>
-          Array.isArray(list) ? list.filter((p): p is string => typeof p === 'string' && !!p.trim()) : [];
-        const readPaths = stringPaths(fileSystem.read);
-        const writePaths = stringPaths(fileSystem.write);
-        const specialEntries: any[] = [];
-        if (Array.isArray(fileSystem.entries)) {
-          for (const entry of fileSystem.entries) {
-            if (!entry || entry.access === 'deny') continue;
-            const entryPath = entry.path;
-            if (entryPath?.type === 'path' && typeof entryPath.path === 'string' && entryPath.path.trim()) {
-              if (entry.access === 'write') writePaths.push(entryPath.path);
-              else readPaths.push(entryPath.path);
-            } else if (entryPath) {
-              specialEntries.push(entry);
-            }
-          }
-        }
-        const grants: Array<{ name: string; input: any }> = [];
-        if (fileSystem.read || readPaths.length) {
-          grants.push({ name: 'Read', input: readPaths.length ? { paths: readPaths } : {} });
-        }
-        if (fileSystem.write || writePaths.length) {
-          grants.push({ name: 'Write', input: writePaths.length ? { paths: writePaths } : {} });
-        }
-        if (specialEntries.length) grants.push({ name: 'CodexPermission', input: { entries: specialEntries, permissions: requested } });
-        if (requested.network?.enabled) grants.push({ name: 'WebSearch', input: {} });
-        if (!grants.length) grants.push({ name: 'CodexPermission', input: { permissions: requested } });
+        const input = {permissions:requested, scope:'turn', cwd:params.cwd};
         const pending = this.beginApproval(id, method, toolUseId);
-        this.announceTool(toolUseId, grants[0].name, { permissions: requested, cwd: params.cwd });
-        let allowed = true;
-        for (const grant of grants) {
-          if (!await this.decide(`${toolUseId}:${grant.name}`, grant.name, grant.input)) allowed = false;
-        }
-        if (this.stopping || this.disposed) allowed = false;
+        this.announceTool(toolUseId, 'CodexPermission', input);
+        const allowed = await this.decide(toolUseId, 'CodexPermission', input) && !this.stopping && !this.disposed;
         this.settleApproval(pending, allowed, {
           permissions: allowed ? requested : { network: { enabled: false }, fileSystem: { read: [], write: [] } },
           scope: 'turn',
@@ -465,11 +489,11 @@ export class CodexSession implements AgentSessionHandle {
     }
     if (pending.method === 'applyPatchApproval' || pending.method === 'execCommandApproval') {
       this.respond(pending.id, {
-        result: allowed ? 'approved' : (this.stopping ? 'abort' : { denied: { rejection: 'Denied by Workbench' } }),
+        result: {decision:allowed ? 'approved' : (this.stopping ? 'abort' : { denied: { rejection: 'Denied by Workbench' } })},
       });
       return;
     }
-    this.respond(pending.id, { result: allowed ? 'accept' : (this.stopping ? 'cancel' : 'decline') });
+    this.respond(pending.id, { result: {decision:allowed ? 'accept' : (this.stopping ? 'cancel' : 'decline')} });
     if (!allowed) this.opts.onEvent({ kind: 'tool_result', toolUseId: pending.toolUseId, isError: true, content: 'Denied by Workbench' });
   }
 
@@ -579,7 +603,7 @@ export class CodexSession implements AgentSessionHandle {
       else this.opts.onEvent({ kind: 'tool_result', toolUseId: id, name, isError: false, content: `${changes.length} file change(s)` });
       return;
     }
-    if (type === 'mcpToolCall' || type === 'dynamicToolCall' || type === 'mcp_tool_call' || type === 'dynamic_tool_call') {
+    if (type === 'mcpToolCall' || type === 'mcp_tool_call') {
       const name = String(item.tool ?? item.name ?? 'tool');
       if (phase === 'started') this.announceTool(id, name, item.input ?? item.arguments ?? {});
       else this.opts.onEvent({
@@ -624,7 +648,8 @@ export class CodexSession implements AgentSessionHandle {
       if (this.disposed || this.stopping) return this.finish('interrupted');
       this.turnFinished = false;
       const started = await this.request('turn/start', {
-        threadId: this.nativeId,
+        threadId: this.nativeId, environments:[],
+        ...(this.opts.reasoningLevel ? {effort:this.opts.reasoningLevel} : {}),
         input: [{ type: 'text', text, text_elements: [] }],
       }, null);
       this.turnId = started?.turn?.id ?? started?.turnId ?? this.turnId;
@@ -676,8 +701,8 @@ export class CodexSession implements AgentSessionHandle {
           result: { permissions: { network: { enabled: false }, fileSystem: { read: [], write: [] } }, scope: 'turn' },
         });
       } else if (approval.method === 'applyPatchApproval' || approval.method === 'execCommandApproval')
-        this.respond(approval.id, { result: 'abort' });
-      else this.respond(approval.id, { result: 'cancel' });
+        this.respond(approval.id, { result: {decision:'abort'} });
+      else this.respond(approval.id, { result: {decision:'cancel'} });
     }
     this.approvals.clear();
   }

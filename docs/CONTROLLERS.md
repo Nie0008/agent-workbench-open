@@ -12,7 +12,7 @@ DSH、Claude Code CLI、Codex 都可以作为主控，通过同一套 Workbench 
 workbench mcp
 ```
 
-入口按需启动后台任务服务，标准输出只承载 MCP 协议。关闭 MCP 连接不等于退出任务服务。`workbench status` 查询当前服务，`workbench start` 可提前启动；任务服务状态和客户端发现工具成功是两个不同的检查。
+入口按需启动后台任务服务，标准输出只承载 MCP 协议。关闭 MCP 连接或退出 Workbench 桌面客户端，后台继续执行任务。`workbench status` 查询当前服务，`workbench start` 可提前启动；任务服务状态和客户端发现工具成功是两个不同的检查。
 
 有命令执行能力的主控也可以调用相同工具，无须修改客户端 MCP 配置：
 
@@ -45,7 +45,7 @@ Windows 的 `workbench.cmd` 供命令行使用。`connect` 为 MCP 注册实际�
 }
 ```
 
-路径换成实际安装位置；Claude Code 的 JSON 服务器配置另加 `"type": "stdio"`，DSH patch 的 `config` 另加 `"transport": "stdio"` 和 `serverName`。`connect` 负责生成对应格式。后台应用启动时会清除 Node 模式变量。
+路径换成实际安装位置；Claude Code 的 JSON 服务器配置另加 `"type": "stdio"`，DSH patch 的 `config` 另加 `"transport": "stdio"` 和 `serverName`。`connect` 负责生成对应格式。后台按需启动独立的 Node 调度进程。
 
 ### Codex
 

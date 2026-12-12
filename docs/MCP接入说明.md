@@ -2,7 +2,7 @@
 
 Agent Workbench 提供一个 **stdio MCP 服务器入口**，外部客户端（如 Codex CLI、其他支持 MCP 的 Agent）可以调用与工作台界面**完全相同**的任务服务（同一 SQLite、同一会话、同一子任务调度）。MCP 创建/修改的任务会实时出现在工作台界面上。
 
-安装包用户优先按 [通用主控接入](CONTROLLERS.md) 使用 `workbench connect` 和 `workbench mcp`，入口会按需启动后台服务。下文的原始入口配置适用于自行配置的客户端，需要先运行 Workbench。
+安装包用户优先按 [通用主控接入](CONTROLLERS.md) 使用 `workbench connect` 和 `workbench mcp`，入口会按需启动后台服务。下文的原始入口配置适用于自行配置的客户端，使用默认数据目录时也会按需启动调度服务。
 
 ## 架构
 
@@ -13,17 +13,14 @@ Agent Workbench 提供一个 **stdio MCP 服务器入口**，外部客户端（�
 已安装应用的 dist/main/mcp/entry.js  ← 无状态转发
    │  HTTP POST 127.0.0.1:<port>（Bearer 随机令牌，令牌文件 0600）
    ▼
-Agent Workbench 应用（回环控制服务 → TaskService → SQLite / Agent 子进程）
+独立调度进程（回环控制服务 → TaskService → SQLite / Agent 子进程）
 ```
 
-- 入口进程不直接访问数据库与凭据；所有操作都经运行中的工作台执行。
-- 若工作台未运行，工具调用会返回明确错误（不会假装成功）。
+桌面看板和主控连接同一个调度服务。关闭桌面客户端或断开主控连接后，执行器继续运行。
 
 ## 启动
 
-1. 启动 `/absolute/path/to/Agent Workbench.app`（应用会在数据目录写入 `control.json`，含回环端口与令牌，权限 0600）。
-   - 数据目录：`~/Library/Application Support/Agent Workbench/`
-2. 在 MCP 客户端配置中登记本入口。
+在 MCP 客户端中登记 `workbench mcp`，也可以使用下面的 Node 入口。默认连接本机数据目录，macOS 为 `~/Library/Application Support/Agent Workbench/`。服务启动后会写入权限为 0600 的 `control.json`。
 
 ### Codex 桌面客户端接入（config.toml）
 
@@ -37,17 +34,15 @@ args = ["/absolute/path/to/Agent Workbench.app/Contents/Resources/app/dist/main/
 
 - `command` 用 node 绝对路径（版本 ≥22.16）。
 - 入口文件随已安装应用提供；升级应用后，MCP 入口与运行中的后端保持同版。本机 `$agent` Skill 的 `call.py` 也使用该入口。
-- 运行前提：**Agent Workbench 应用处于运行状态**（入口经数据目录 `control.json` 连接运行中的工作台）。
-- control.json 缺失/失效：重启工作台即可重新生成；入口无需任何配置变更。
-- 也可显式指定 control 文件：`args` 末尾追加 `"--control", "/path/to/control.json"`。
+- 首次调用时，默认入口会启动后台服务。可用 `workbench status` 查询。
+- 显式指定其他 `--control /path/to/control.json` 时，入口仅连接这个服务。先在对应数据目录运行 `WORKBENCH_DATA_DIR=/path/to workbench start`。
 
 ### 错误处理
 
-| 报错 | 原因与处理 |
+| 现象 | 处理方法 |
 | --- | --- |
-| 工具返回 `工作台应用未运行（未找到 control.json）` | 启动工作台后重试 |
-| `控制通道连接失败` | 工作台已退出但 control.json 残留：重启工作台刷新 |
-| `控制通道超时` | 工作台主线程繁忙（如模型回合执行中），稍后重试 |
+| 指定的控制文件缺失或连接失败 | 核对数据目录，启动对应的调度服务后重试 |
+| 控制通道超时 | 查询服务与任务状态，创建或续发重试时复用原请求 ID |
 | 建任务后无事件 | 确认 projectId 正确（先 `workbench_list_projects`） |
 
 
@@ -92,6 +87,18 @@ Claude Code 在任务启用只读 Bash 时，项目内简单字面 `ls` 目录�
 ## 模型选择
 
 Workbench 的「模型配置」集中保存模型 ID、凭据来源和可用 Agent。多个模型可引用同一 CC Switch 供应商；Grok Build 还可使用本机 Grok Super 登录或 Grok 配置。新建任务窗口可将组合保存为对应 Agent 的默认模型；此后仅传 `agentId` 即使用该默认。一次性指定 `providerId/model` 不改默认。同一任务续接使用原绑定；切换模型需新建任务。来源或端点不匹配时不会自动改派。实际可用组合以 `workbench_list_agent_options` 的当前返回为准。
+
+### 选择 Codex 并恢复原任务
+
+先调用 `workbench_list_agent_options`。如果 Codex 原生配置只出现在 `sources`，从该条记录复制完整的 `providerId`，在 Workbench 所在机器执行 `workbench setup --source '<providerId>' --yes`，然后重新查询。此命令只导入指定来源的模型引用。已有组合可直接使用。
+
+从同一行 `combinations` 取得 `agentId`、`providerId` 和 `model` 传给 `workbench_create_task`，对应的 `profileId` 可在 `profiles` 核对。Codex 适配器使用本机 Codex CLI 登录的 OpenAI 原生模型，通过 CLI 的模型列表筛选。登录失效或模型未列出时，请检查本机 `codex login status` 后刷新组合。自定义端点和 Anthropic Messages 来源尚未接入此执行器。
+
+要为单次 Codex 任务指定思考强度，从该组合的 `reasoningLevels` 选一个值，例如在 `workbench_create_task` 传入 `"reasoningLevel": "high"`。省略时使用 Workbench 模型配置的默认档位，模型配置留空时继承本机 Codex 设置。任务详情和进度中的 `reasoningLevel` 记录本任务选用的配置，`effectiveReasoningLevel` 记录 Codex 原生线程回执确认的档位。收到回执前实际档位为空。后续更改模型默认值只影响新任务，原任务恢复时沿用已绑定的档位。
+
+Codex 的工作台 Read、Write 和 Bash 工具逐次经过任务权限检查。Read 支持已授权的 `readRoots`，Write 仅在 `fileWrite: true` 时自动写入项目。需要审批时，用 `workbench_list_permissions` 核对操作和目标，再用 `workbench_respond_permission` 逐项响应。Bash 命令在 Codex 沙箱中执行。原生联网搜索只在任务明确启用网络权限时开放。
+
+通过 `workbench_get_task` 和 `workbench_get_progress` 核对任务的 `providerId/model`。事件中的原生线程回执记录 Codex 返回的模型和供应商。下一轮使用同一个 `taskId` 调用 `workbench_send_message`。运行时已回收或工作台重启后，适配器按原生线程 ID 调用 `thread/resume`。主任务一轮结束后显示 `idle`，最终输出在 `result` 事件中。
 
 ## 安全说明
 

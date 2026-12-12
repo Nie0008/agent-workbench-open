@@ -24,3 +24,6 @@ docs/internal/
 docs/plans/
 docs/MEMORY-V1.md
 security-audit-report-*.md
+
+# Local sub-agent execution records
+.codex-adaptive-agents/

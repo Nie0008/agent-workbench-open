@@ -24,7 +24,7 @@ test('Workbench catalog shares configured models across local agents and rejects
     name: 'Grok 配置 grok-4.6', baseUrl: '', model: 'grok-4.6', isCurrent: false };
   let configuredProviders = [configured];
   const codexConfigured: ProviderInfo = { providerId: 'codex-config:gpt-5.1:0123456789abcdef',
-    name: 'Codex 配置 gpt-5.1', baseUrl: '', model: 'gpt-5.1', isCurrent: false };
+    name: 'Codex 配置 gpt-5.1', codexModelProvider:'openai', baseUrl: '', model: 'gpt-5.1', isCurrent: false };
   let codexProviders = [codexConfigured];
   const service = new TaskService(store, new CredentialManager(cc, { ttlMs: 0 }), () => configuredProviders, () => codexProviders);
   service.importModelProfiles(); // Explicit synthetic setup.

@@ -3,6 +3,8 @@ import type { AdapterEvent, PermissionContext, PermissionOutcome } from '../../s
 
 export interface AgentSessionOpts {
   taskId?: string;
+  scope?: import('../../shared/types').TaskScope;
+  codexModelProvider?: string;
   providerId?: string;
   allowDelegation?: boolean;
   cwd: string;

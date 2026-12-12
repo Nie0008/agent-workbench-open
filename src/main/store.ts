@@ -187,6 +187,10 @@ export class Store {
       : db.prepare("SELECT * FROM sessions WHERE status IN ('running','waiting_permission','resuming') OR id IN (SELECT id FROM sessions ORDER BY updated_at DESC LIMIT 200) ORDER BY updated_at DESC").all();
     return (rows as any[]).map(r=>this.rowToSession(r)).reverse();
   }
+  activeSessions(): SessionRow[] {
+    const rows = this.ensure().prepare("SELECT * FROM sessions WHERE status IN ('running','waiting_permission','resuming') ORDER BY updated_at DESC").all();
+    return (rows as any[]).map((row) => this.rowToSession(row));
+  }
   listSessions(projectId: string): SessionRow[] {
     return this.ensure().prepare('SELECT * FROM sessions WHERE project_id=? ORDER BY created_at').all(projectId)
       .map((r: any) => this.rowToSession(r));
@@ -266,6 +270,11 @@ export class Store {
     const rows = this.ensure().prepare(
       'SELECT * FROM events WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?').all(sessionId, sinceSeq, limit) as unknown as any[];
     return rows.map((r) => ({ id: r.id, seq: r.seq, sessionId: r.session_id, type: r.type, payload: JSON.parse(r.payload), createdAt: r.created_at }));
+  }
+  latestEvents(limit = 2000): WorkbenchEvent[] {
+    const rows = this.ensure().prepare('SELECT * FROM events ORDER BY id DESC LIMIT ?').all(limit) as unknown as any[];
+    return rows.reverse().map((row) => ({ id: Number(row.id), seq: Number(row.seq), sessionId: row.session_id,
+      type: row.type, payload: JSON.parse(row.payload), createdAt: row.created_at }));
   }
   hasUserMessage(sessionId: string): boolean {
     return !!this.ensure().prepare(

@@ -51,7 +51,7 @@ export async function packagePlatform({ root = projectRoot, output = path.join(r
   if (!supported.has(`${platform}-${arch}`)) throw new Error(`Unsupported target: ${platform}-${arch}`);
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(pkg.version)) throw new Error('Invalid package version');
-  for (const required of ['dist/main/main.js', 'dist/main/cli.js', 'dist/main/mcp/entry.js', 'skills/agent-workbench/SKILL.md', 'skills/agent-workbench-dispatch/SKILL.md', 'bin/agent-workbench.mjs', 'LICENSE', 'docs/CONTROLLERS.md']) {
+  for (const required of ['dist/main/main.js', 'dist/main/cli.js', 'dist/main/daemon.js', 'dist/main/mcp/entry.js', 'skills/agent-workbench/SKILL.md', 'skills/agent-workbench-dispatch/SKILL.md', 'bin/agent-workbench.mjs', 'LICENSE', 'docs/CONTROLLERS.md']) {
     if (!fs.existsSync(path.join(root, required))) throw new Error(`Missing build input: ${required}`);
   }
   checkProduction(path.join(root, 'dist'));

@@ -16,13 +16,12 @@ try {
   const target = path.join(path.resolve(env.WORKBENCH_APPLICATIONS_DIR || path.join(os.homedir(), 'Applications')), 'Agent Workbench.app');
   const processes = execFileSync('ps', ['-axo', 'comm='], { encoding: 'utf8' });
   if (processes.split('\n').some(line => line.trim().startsWith(target + '/Contents/'))) {
-    throw new Error('正式版仍在运行。请先在菜单中退出 Agent Workbench，再双击更新；本次未替换应用或停止任务。');
+    throw new Error('正式版仍在运行。请先退出桌面客户端；新版还需在任务结束后运行 workbench stop，再双击更新。');
   }
   console.log('正在构建并核验更新包…');
   execFileSync(process.execPath, [path.join(root, 'scripts/build.mjs')], { cwd: root, env, stdio: 'inherit' });
   const bundle = JSON.parse(execFileSync(process.execPath, [path.join(root, 'scripts/package-platform.mjs')], { cwd: root, env, encoding: 'utf8' }));
   execFileSync('sh', [path.join(root, 'scripts/install.sh'), '--archive', bundle.zip, '--noninteractive'], { cwd: root, env, stdio: 'inherit' });
-  execFileSync('open', [target], { env, stdio: 'inherit' });
   console.log('已更新同一位置的 Agent Workbench；自检通过后已清理旧应用和旧命令，任务与配置保留。');
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));

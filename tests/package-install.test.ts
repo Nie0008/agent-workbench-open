@@ -14,12 +14,13 @@ function write(root: string, relative: string, text = 'fixture', mode?: number) 
   const filename = path.join(root, relative);
   fs.mkdirSync(path.dirname(filename), { recursive: true });
   fs.writeFileSync(filename, text, { mode });
+  return filename;
 }
 function fixture(platform = 'darwin', arch = 'arm64') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'awb-package-'));
   write(root, 'package.json', JSON.stringify({ name: 'agent-workbench', productName: 'Agent Workbench', version: '99.8.7',
     main: 'dist/main/main.js', type: 'module', dependencies: { zod: '4', '@anthropic-ai/claude-agent-sdk': 'fixture' }, private: true, scripts: { secret: 'never ship' } }));
-  for (const filename of ['dist/main/main.js', 'dist/main/cli.js', 'dist/main/mcp/entry.js', 'skills/agent-workbench/SKILL.md', 'skills/agent-workbench-dispatch/SKILL.md', 'docs/CONTROLLERS.md', 'LICENSE']) write(root, filename);
+  for (const filename of ['dist/main/main.js', 'dist/main/cli.js', 'dist/main/daemon.js', 'dist/main/mcp/entry.js', 'skills/agent-workbench/SKILL.md', 'skills/agent-workbench-dispatch/SKILL.md', 'docs/CONTROLLERS.md', 'LICENSE']) write(root, filename);
   write(root, 'bin/agent-workbench.mjs', fs.readFileSync(path.join(repository, 'bin/agent-workbench.mjs'), 'utf8'));
   for (const filename of ['grok-glm.py', 'agent-glm.py', 'dsh_acp.py', 'install.sh', 'install.ps1']) write(root, `scripts/${filename}`, fs.readFileSync(path.join(repository, 'scripts', filename), 'utf8'));
   const native = `@anthropic-ai/claude-agent-sdk-${platform}-${arch}`;
@@ -179,11 +180,11 @@ test('macOS double-click update reuses one installed path, clears preview flags 
     assert.deepEqual(fs.readFileSync(capture, 'utf8').trim().split('\n'), [
       'unset', 'unset', 'unset', path.join(target, 'Contents/Resources/app/dist/main/cli.js'), 'setup', '--noninteractive',
     ]);
-    assert.equal(fs.readFileSync(opened, 'utf8').trim(), target);
+    assert.equal(fs.existsSync(opened), false, 'an update must not open the desktop');
     write(target, 'old-only.txt', 'remove after successful update');
     const second = run();
     assert.equal(second.status, 0, second.stdout + second.stderr);
-    assert.equal(fs.readFileSync(opened, 'utf8').trim(), target);
+    assert.equal(fs.existsSync(opened), false, 'an update must not open the desktop');
     assert.equal(fs.existsSync(path.join(target, 'old-only.txt')), false);
     assert.equal(fs.readdirSync(apps).some(name => name.startsWith('Agent Workbench.app.backup-')), false);
     assert.equal(fs.readFileSync(path.join(f.root, 'saved-data/workbench.db'), 'utf8'), 'keep existing user history');
@@ -206,11 +207,10 @@ test('macOS installation refuses a running target and leaves it and its tasks al
     const apps = path.join(f.root, 'Applications');
     const app = path.join(apps, 'Agent Workbench.app');
     fs.cpSync(path.join(result.bundle, 'Agent Workbench.app'), app, { recursive: true });
-    const capture = path.join(f.root, 'running');
-    child = spawn(path.join(app, 'Contents/MacOS/Electron'), [], { detached: true, stdio: 'ignore',
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', WORKBENCH_TEST_CAPTURE: capture, WORKBENCH_TEST_HOLD: '1' } });
-    for (let attempt = 0; attempt < 50 && !fs.existsSync(capture); attempt++) await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(fs.existsSync(capture), true, 'isolated fixture process started');
+    const executable = path.join(app, 'Contents/MacOS/Electron');
+    fs.copyFileSync('/bin/sleep', executable);
+    child = spawn(executable, ['30'], {detached:true, stdio:'ignore'});
+    await new Promise<void>((resolve,reject) => { child!.once('spawn', resolve); child!.once('error', reject); });
     const run = spawnSync('sh', [path.join(repository, 'scripts/install.sh'), '--archive', result.zip, '--noninteractive'],
       { encoding: 'utf8', env: { ...process.env, WORKBENCH_APPLICATIONS_DIR: apps, WORKBENCH_BIN_DIR: path.join(f.root, 'bin') } });
     assert.notEqual(run.status, 0);
@@ -221,6 +221,25 @@ test('macOS installation refuses a running target and leaves it and its tasks al
     if (child?.pid) { try { process.kill(-child.pid, 'SIGTERM'); } catch { /* own fixture already exited */ } }
     fs.rmSync(f.root, { recursive: true, force: true });
   }
+});
+
+test('macOS update preserves an external Node MCP bridge referencing the installed bundle', {skip:process.platform !== 'darwin'}, async () => {
+  const f = fixture('darwin', process.arch);
+  let bridge: ReturnType<typeof spawn> | undefined;
+  try {
+    const {packagePlatform} = await packager;
+    const result = await packagePlatform({root:f.root, electronDir:f.runtime, arch:process.arch});
+    const apps = path.join(f.root, 'Applications');
+    const entry = write(apps, 'Agent Workbench.app/Contents/Resources/app/dist/main/mcp/entry.js',
+      'process.stdout.write("ready"); process.stdin.resume();');
+    bridge = spawn(process.execPath, [entry], {stdio:['pipe','pipe','ignore']});
+    await new Promise<void>((resolve,reject) => {bridge!.stdout!.once('data',()=>resolve()); bridge!.once('error',reject);});
+    const run = spawnSync('sh',[path.join(repository,'scripts/install.sh'),'--archive',result.zip,'--noninteractive'],
+      {encoding:'utf8',env:{...process.env,WORKBENCH_APPLICATIONS_DIR:apps,WORKBENCH_BIN_DIR:path.join(f.root,'bin'),
+        WORKBENCH_TEST_CAPTURE:path.join(f.root,'capture')}});
+    assert.equal(run.status,0,run.stderr);
+    assert.equal(bridge.exitCode,null);
+  } finally { bridge?.stdin?.end(); fs.rmSync(f.root,{recursive:true,force:true}); }
 });
 
 test('Windows install verifies SHA, removes replaced versions and refuses its running process', { skip: process.platform !== 'win32' }, async () => {

@@ -16,7 +16,7 @@ const api = (ch: string, p?: any) => wb.invoke(ch, p);
 interface AppInfo {
   version: string; dataDir: string; providers: ProviderInfo[]; defaultProviderId: string;
   profiles: ModelProfile[]; sources: ProviderInfo[];
-  combinations: { agentId: string; profileId: string; providerId: string; model: string }[];
+  combinations: { agentId: string; profileId: string; providerId: string; model: string; reasoningLevels?: string[]; reasoningLevel?: string | null }[];
   defaultTaskCombo: { agentId: string; profileId: string; providerId: string; model: string } | null;
   adapters: { id: string; displayName: string; verified: boolean }[]; settings: Settings;
 }
@@ -825,6 +825,17 @@ function SubTasksPanel({ subtasks, subViewId, setSubViewId, eventsBy, subInput, 
 
 const MODEL_AGENT_IDS: ModelAgentId[] = ['claude-code', 'grok', 'dsh', 'zcode', 'codex'];
 
+function CodexEffortSelect({id, label, levels, value, inheritLabel, onChange}: {
+  id:string; label:string; levels:string[]; value:string; inheritLabel:string; onChange:(level:string)=>void;
+}) {
+  return <><label htmlFor={id}>{label}</label>
+    <select id={id} value={value} onChange={e => onChange(e.target.value)}>
+      {value && !levels.includes(value) && <option value={value} disabled>原档位已不可用，请重新选择</option>}
+      <option value="">{inheritLabel}</option>
+      {levels.map(level => <option key={level} value={level}>{level}</option>)}
+    </select></>;
+}
+
 function ModelManagerModal({ info, onClose, stateKey='models' }: { info: AppInfo | null; onClose: () => void; stateKey?: string }) {
   const [catalog, setCatalog] = useState(info);
   const [draft, setDraft] = useWindowState<ModelDraft | null>(`${stateKey}.draft`,null,(v:any)=>v===null||v&&typeof v.name==='string'&&typeof v.model==='string'&&typeof v.providerId==='string'&&Array.isArray(v.agents));
@@ -853,6 +864,7 @@ function ModelManagerModal({ info, onClose, stateKey='models' }: { info: AppInfo
     const nativeGrok = providerId === 'grok-super-oauth' || providerId.startsWith('grok-config:');
     const nativeCodex = providerId.startsWith('codex-config:');
     setDraft((old) => old ? { ...old, providerId,
+      reasoningLevel: nativeCodex || old.agents.includes('codex') ? '' : old.reasoningLevel,
       model: providerId.startsWith('grok-config:') || providerId.startsWith('codex-config:') ? source?.model ?? '' : '',
       agents: nativeGrok ? ['grok'] : nativeCodex ? ['codex'] : ['claude-code', 'dsh', 'zcode'] } : old);
   };
@@ -912,6 +924,7 @@ function ModelManagerModal({ info, onClose, stateKey='models' }: { info: AppInfo
     await refresh();
   };
   const source = catalog?.sources.find((item) => item.providerId === draft?.providerId);
+  const codexLevels = source?.model === draft?.model ? source?.reasoningLevels ?? [] : [];
   const canUseGrok = draft?.providerId === 'grok-super-oauth' || draft?.providerId.startsWith('grok-config:')
     || source?.baseUrl.replace(/\/$/, '') === 'https://open.bigmodel.cn/api/anthropic';
   return <div className="modal-mask" onClick={onClose}>
@@ -990,8 +1003,10 @@ function ModelManagerModal({ info, onClose, stateKey='models' }: { info: AppInfo
         })}</div>
         {draft.agents.includes('zcode') && <><label>ZCode 思考级别（选填）</label>
           <input type="text" value={draft.reasoningLevel ?? ''} onChange={(e) => setDraft({ ...draft, reasoningLevel: e.target.value })} placeholder="例如 max" /></>}
+        {draft.agents.includes('codex') && <CodexEffortSelect id="model-codex-effort" label="默认思考强度" levels={codexLevels}
+          value={draft.reasoningLevel ?? ''} inheritLabel="跟随本机 Codex 设置" onChange={reasoningLevel => setDraft({...draft,reasoningLevel})} />}
         <div className="foot"><button className="btn" onClick={() => setDraft(null)}>取消编辑</button>
-          <button className="btn primary" disabled={busy} onClick={() => void save()}>保存模型</button></div>
+          <button className="btn primary" disabled={busy || !!(draft.agents.includes('codex') && draft.reasoningLevel && !codexLevels.includes(draft.reasoningLevel))} onClick={() => void save()}>保存模型</button></div>
       </div>}
       {notice && <div className="combo-note" role="status">{notice}</div>}
       <div className="foot"><button className="btn" onClick={onClose}>完成</button></div>
@@ -1013,6 +1028,7 @@ function NewTaskModal({ info, projectId: initialProjectId, onClose, onCreated }:
   const [providerId, setProviderId] = useWindowState('newTask.providerId',info?.defaultTaskCombo?.providerId ?? info?.defaultProviderId ?? '');
   const [agentId, setAgentId] = useWindowState('newTask.agentId',info?.defaultTaskCombo?.agentId ?? 'claude-code');
   const [model, setModel] = useWindowState('newTask.model',info?.defaultTaskCombo?.model ?? '');
+  const [reasoningLevel, setReasoningLevel] = useWindowState('newTask.reasoningLevel','');
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState('');
@@ -1040,10 +1056,13 @@ function NewTaskModal({ info, projectId: initialProjectId, onClose, onCreated }:
   const choices = (optionsInfo?.combinations ?? []).flatMap((combo) => {
     const adapter = optionsInfo?.adapters.find((item) => item.id === combo.agentId);
     const provider = optionsInfo?.providers.find((item) => item.profileId === combo.profileId);
-    return adapter && provider ? [{ adapter, provider }] : [];
+    return adapter && provider ? [{ adapter, provider, combo }] : [];
   });
   const selected = choices.find(({ adapter, provider }) => adapter.id === agentId
-    && provider.providerId === providerId && provider.model === model) ?? (restoredSelection ? undefined : choices[0]);
+    && provider.providerId === providerId && provider.model === model) ?? (!restoredSelection && !model ? choices[0] : undefined);
+  const isCodex = selected?.adapter.id === 'codex';
+  const levels = selected?.combo.reasoningLevels ?? [];
+  const invalidEffort = isCodex && !!reasoningLevel && !levels.includes(reasoningLevel);
   useEffect(()=>{
     if(!restoredSelection && !model && selected){
       setAgentId(selected.adapter.id);setProviderId(selected.provider.providerId);setModel(selected.provider.model);
@@ -1058,7 +1077,7 @@ function NewTaskModal({ info, projectId: initialProjectId, onClose, onCreated }:
       : result.error ?? '保存默认模型失败');
   };
   const submit = async () => {
-    if (!title.trim() || !prompt.trim() || !selected || busy) return;
+    if (!title.trim() || !prompt.trim() || !selected || busy || invalidEffort) return;
     setBusy(true);
     const r = await api('sessions.create', {
       projectId, title: title.trim(), prompt: prompt.trim(),
@@ -1067,6 +1086,7 @@ function NewTaskModal({ info, projectId: initialProjectId, onClose, onCreated }:
           image: checkImage.trim(), commands: checkCommands.split('\n').map((line) => line.trim()).filter(Boolean),
         } } : {}) },
       agentId: selected.adapter.id, model: selected.provider.model, providerId: selected.provider.providerId,
+      ...(isCodex && reasoningLevel ? {reasoningLevel} : {}),
     });
     setBusy(false);
     if (r.ok) onCreated(r.data.id);
@@ -1096,16 +1116,20 @@ function NewTaskModal({ info, projectId: initialProjectId, onClose, onCreated }:
         <label>隔离构建/测试（可选；仅 Claude Code）</label>
         <input type="text" value={checkImage} onChange={(e) => setCheckImage(e.target.value)} placeholder="本地 Docker 镜像 ID：sha256:…" />
         <textarea value={checkCommands} onChange={(e) => setCheckCommands(e.target.value)} placeholder="每行一条明确授权的命令，例如 python -m unittest discover -v" />
-        <label>Agent / 模型组合</label>
-        <select value={selected ? `${selected.adapter.id}|${selected.provider.profileId}` : ''} onChange={(e) => {
+        <label htmlFor="new-task-model">Agent / 模型组合</label>
+        <select id="new-task-model" value={selected ? `${selected.adapter.id}|${selected.provider.profileId}` : ''} onChange={(e) => {
           const choice = choices.find(({ adapter, provider }) => `${adapter.id}|${provider.profileId}` === e.target.value);
-          if (choice) { setAgentId(choice.adapter.id); setProviderId(choice.provider.providerId); setModel(choice.provider.model); }
+          if (choice) { setAgentId(choice.adapter.id); setProviderId(choice.provider.providerId); setModel(choice.provider.model); setReasoningLevel(''); }
           setDefaultNotice('');
         }}>
+          {!selected && <option value="" disabled>请选择模型组合</option>}
           {choices.map(({ adapter, provider }) => (
             <option key={`${adapter.id}|${provider.profileId}`} value={`${adapter.id}|${provider.profileId}`}>{adapter.displayName} + {provider.model}（{provider.name}）</option>
           ))}
         </select>
+        {isCodex && <CodexEffortSelect id="new-task-codex-effort" label="本次任务思考强度" levels={levels} value={reasoningLevel}
+          inheritLabel={selected.combo.reasoningLevel ? `使用模型默认（${selected.combo.reasoningLevel}）` : '使用模型默认（跟随本机 Codex 设置）'}
+          onChange={setReasoningLevel} />}
         <button className="btn" type="button" disabled={refreshing} onClick={() => void refreshModels(false)}>{refreshing ? '读取模型中…' : '刷新模型列表'}</button>
         <button className="btn" type="button" onClick={() => setModelManagerOpen(true)}>管理模型配置</button>
         <button className="btn" type="button" disabled={!selected} onClick={() => void saveDefault()}>保存为该 Agent 默认模型</button>
@@ -1119,7 +1143,7 @@ function NewTaskModal({ info, projectId: initialProjectId, onClose, onCreated }:
         <div className="combo-note">凭据保存在本机配置或 Workbench 加密保险库中，不写入任务记录。</div>
         <div className="foot">
           <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn primary" disabled={!title.trim() || !prompt.trim() || !selected || busy} onClick={submit}>{busy ? '创建中…' : '创建并开始'}</button>
+          <button className="btn primary" disabled={!title.trim() || !prompt.trim() || !selected || busy || invalidEffort} onClick={submit}>{busy ? '创建中…' : '创建并开始'}</button>
         </div>
       </div>
     </div>

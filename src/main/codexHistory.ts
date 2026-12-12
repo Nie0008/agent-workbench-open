@@ -1,16 +1,15 @@
 import { spawn } from 'node:child_process';
-import * as fs from 'node:fs';
 import * as readline from 'node:readline';
-import { resolveRuntimeExecutable } from './adapters/types';
+import { resolveCodexExecutable } from './adapters/codex';
+import { codexNativeEnv } from './codex-models';
 
 export interface CodexThread { id:string; cwd:string; title:string; updatedAt:number; parentId:string|null; status:string; archived?:boolean }
 
 // A separate app-server can read saved history, but cannot establish the live state of other servers.
-export async function withCodex<T>(action:(call:(method:string,params:any)=>Promise<any>)=>Promise<T>):Promise<T> {
-  const bundled='/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
-  const executable=resolveRuntimeExecutable('codex','WORKBENCH_CODEX_PATH') ?? (fs.existsSync(bundled)?bundled:null);
+export async function withCodex<T>(action:(call:(method:string,params:any)=>Promise<any>)=>Promise<T>, executor = false):Promise<T> {
+  const executable=resolveCodexExecutable();
   if(!executable)throw new Error('未找到 Codex CLI');
-  const child=spawn(executable,['app-server'],{stdio:['pipe','pipe','ignore'],windowsHide:true});
+  const child=spawn(executable,executor ? ['app-server','-c','model_provider="openai"'] : ['app-server'],{...(executor ? {env:codexNativeEnv()} : {}),stdio:['pipe','pipe','ignore'],windowsHide:true});
   const lines=readline.createInterface({input:child.stdout});
   const exited=new Promise<void>(resolve=>child.once('close',()=>resolve()));
   let seq=0, closed=false;
@@ -27,7 +26,14 @@ export async function withCodex<T>(action:(call:(method:string,params:any)=>Prom
     await call('initialize',{clientInfo:{name:'workbench-project-board',title:'Workbench 项目看板',version:'0.4.0'},capabilities:null});
     child.stdin.write(JSON.stringify({method:'initialized',params:{}})+'\n');
     return await action(call);
-  } finally { lines.close();child.stdin.end();if(!closed)child.kill('SIGTERM');await Promise.race([exited,new Promise<void>(resolve=>setTimeout(resolve,2000))]); }
+  } finally {
+    lines.close();
+    child.stdin.end();
+    if (!closed) child.kill('SIGTERM');
+    let timer: NodeJS.Timeout | undefined;
+    try { await Promise.race([exited, new Promise<void>(resolve => { timer = setTimeout(resolve, 2000); })]); }
+    finally { clearTimeout(timer); }
+  }
 }
 
 export async function listCodexThreads():Promise<{threads:CodexThread[];truncated:boolean}> {
@@ -54,4 +60,27 @@ export async function codexRecentReport(threadId:string):Promise<string> {
       if(item.type==='agentMessage' && typeof item.text==='string' && item.phase==='final_answer')return item.text.slice(0,5000);
     return '';
   });
+}
+
+// Probe the same CLI account and model directory used for native execution. No prompts or task history.
+export type CodexModelLevels = Map<string, string[]>;
+export async function codexRunnableModels(): Promise<CodexModelLevels> {
+  return withCodex(async call => {
+    const {account} = await call('account/read', {refreshToken:false});
+    const models: CodexModelLevels = new Map();
+    if (!account) return models;
+    let cursor: string | null = null;
+    const seen = new Set<string>();
+    do {
+      const page = await call('model/list', {modelProvider:'openai', limit:100, cursor});
+      for (const item of page.data) {
+        const levels = (item.supportedReasoningEfforts ?? []).map((option: {reasoningEffort:string}) => option.reasoningEffort);
+        models.set(item.model, levels.filter((level:unknown) => typeof level === 'string'));
+      }
+      cursor = page.nextCursor;
+      if (cursor && seen.has(cursor)) throw new Error('Codex 模型目录游标重复');
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    return models;
+  }, true);
 }

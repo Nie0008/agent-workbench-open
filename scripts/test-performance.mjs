@@ -2,6 +2,7 @@
 // PLAYWRIGHT_MODULE=/absolute/path/to/playwright node scripts/test-performance.mjs /path/to/Electron [result.json]
 // WORKBENCH_PERF_BASELINE=1 records the old build without enforcing the retention regression.
 import assert from 'node:assert/strict';
+import { stopIsolatedService } from './tests/stop-isolated-service.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -141,5 +142,6 @@ try {
  console.log(JSON.stringify(result));
 } finally {
  if(electron) await electron.close();
+ if (process.argv[2]) await stopIsolatedService(dataDir,path.resolve(path.dirname(process.argv[2]),'../Resources/app/dist/main/cli.js'));
  fs.rmSync(dataDir,{recursive:true,force:true});
 }

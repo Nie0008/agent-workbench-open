@@ -86,7 +86,7 @@ function directories(dir: string, warnings?: string[]): string[] {
     return all.slice(0,MAX_DIRECTORIES).map(e=>path.join(dir,e.name));
   } catch { return []; }
 }
-function configurationText(file: string, warnings: string[]): string | null {
+export function configurationText(file: string, warnings: string[]): string | null {
   let fd: number | undefined;
   try {
     if (!fs.existsSync(file)) return null;
@@ -113,7 +113,7 @@ function protocol(value: unknown): DiscoveredModel['protocol'] {
 }
 // A conservative metadata projection, not a general TOML interpreter. Unknown
 // keys are skipped, including secret/header/auth definitions and commands.
-function tomlMetadata(text: string): Map<string,Map<string,string>> {
+export function tomlMetadata(text: string): Map<string,Map<string,string>> {
   const tables=new Map<string,Map<string,string>>([['',new Map()]]);
   let table='', multiline='', sawSyntax=false;
   for(const raw of text.split(/\r?\n/)) {
@@ -130,7 +130,7 @@ function tomlMetadata(text: string): Map<string,Map<string,string>> {
       if(!tables.has(table))tables.set(table,new Map());
       continue;
     }
-    const key=line.match(/^(model|model_provider|wire_api|api)\s*=\s*(.*)$/);
+    const key=line.match(/^(model|model_provider|wire_api|api|base_url|openai_base_url)\s*=\s*(.*)$/);
     if(/^[A-Za-z0-9_.-]+\s*=/.test(line))sawSyntax=true;
     if(!key)continue;
     const literal=key[2].match(/^("(?:[^"\\]|\\.)*"|'[^']*')\s*(?:#.*)?$/)?.[1];

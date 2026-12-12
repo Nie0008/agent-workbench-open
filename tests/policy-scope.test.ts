@@ -196,9 +196,9 @@ test('Bash：Claude 项目内字面目录列表重写为固定程序，其他执
   assert.equal(result.behavior, 'allow');
   assert.equal(result.updatedInput?.description, '列目录');
   assert.match(String(result.updatedInput?.command), /^\/bin\/ls -la -- /);
-  assert.equal(f.service.listPendingPermissions(t.id).permissions.length, 0);
+  assert.deepEqual(f.service.listPendingPermissions(t.id).permissions, []);
   const operation = policy({ ...session, agentId: 'zcode' }, 'Bash', { command: `ls -la "${directory}"` });
-  const pending = f.service.listPendingPermissions(t.id).permissions.at(-1)!;
+  const pending = f.service.listPendingPermissions(t.id).permissions?.at(-1);
   assert.ok(pending);
   f.service.respondPermission(pending.permissionId, 'deny');
   assert.equal((await operation).behavior, 'deny');

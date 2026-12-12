@@ -6,33 +6,33 @@ Agent Workbench 是本机多 Agent 工作台：用桌面界面、命令或标准
 
 ## 安装与初始化
 
-当前源码版本为 **0.4.0 候选版**。支持 macOS Apple Silicon、macOS Intel 和 Windows x64 的便携打包；安装包未签名、未公证。当前尚未发布 GitHub Release，以下在线安装命令在对应 Release 发布后才可使用。Linux 和 Windows ARM64 暂未提供安装包。
+当前源码版本为 **0.5.0 候选版**。支持 macOS Apple Silicon、macOS Intel 和 Windows x64 的便携打包；安装包未签名、未公证。当前尚未发布 GitHub Release，以下在线安装命令在对应 Release 发布后才可使用。Linux 和 Windows ARM64 暂未提供安装包。
 
 macOS：
 
 ```sh
-curl -fsSL https://github.com/Nie0008/agent-workbench-open/releases/download/v0.4.0/install.sh -o /tmp/workbench-install.sh && sh /tmp/workbench-install.sh --version 0.4.0
+curl -fsSL https://github.com/Nie0008/agent-workbench-open/releases/download/v0.5.0/install.sh -o /tmp/workbench-install.sh && sh /tmp/workbench-install.sh --version 0.5.0
 ```
 
 Windows PowerShell：
 
 ```powershell
-Invoke-WebRequest https://github.com/Nie0008/agent-workbench-open/releases/download/v0.4.0/install.ps1 -OutFile "$env:TEMP\workbench-install.ps1"; & "$env:TEMP\workbench-install.ps1" -Version 0.4.0
+Invoke-WebRequest https://github.com/Nie0008/agent-workbench-open/releases/download/v0.5.0/install.ps1 -OutFile "$env:TEMP\workbench-install.ps1"; & "$env:TEMP\workbench-install.ps1" -Version 0.5.0
 ```
 
 现在可从源码构建候选包，或使用自行核验的候选 ZIP 离线安装；ZIP 和同名 `.sha256` 文件须放在一起：
 
 ```sh
-sh install.sh --archive /absolute/path/agent-workbench-0.4.0-darwin-arm64.zip
+sh install.sh --archive /absolute/path/agent-workbench-0.5.0-darwin-arm64.zip
 ```
 
 ```powershell
-.\install.ps1 -Archive C:\Downloads\agent-workbench-0.4.0-win32-x64.zip
+.\install.ps1 -Archive C:\Downloads\agent-workbench-0.5.0-win32-x64.zip
 ```
 
 安装器先校验 SHA-256，安装过程中保留旧应用和旧命令用于回滚；新命令自检通过后自动清理本次替换的旧版副本，失败则恢复旧版。项目、任务历史、模型配置和数据目录保留。目标应用正在运行时拒绝替换。它不安装 DSH 或其他 Agent。安装后扫描本机 Agent 和模型配置，询问是否导入；非交互安装仅显示发现项，不导入。macOS 首次打开未签名应用时，可按系统提示右键「打开」。
 
-macOS 本机源码更新：先正常退出正式版，再双击仓库根目录的 [安装或更新.command](安装或更新.command)，也可运行 `npm run install:local`。入口会构建、校验并覆盖 `~/Applications/Agent Workbench.app`，自检成功后清理旧版并打开正式版；任务历史和模型配置继续使用默认数据目录 `~/Library/Application Support/Agent Workbench`。正式版仍在运行时会停止更新，不自动中断任务，也不会另开预览实例。预览数据会保留，不自动合并到正式版；使用自定义数据目录的实例请沿用对应的安装与启动方式。
+macOS 本机源码更新：先退出桌面客户端。若已安装独立调度版，等任务结束后运行 `workbench stop`，再双击仓库根目录的 [安装或更新.command](安装或更新.command)，也可运行 `npm run install:local`。入口会构建、校验并覆盖 `~/Applications/Agent Workbench.app`，自检成功后清理旧版；任务历史和模型配置继续使用默认数据目录 `~/Library/Application Support/Agent Workbench`。正式版仍在运行时会停止更新，不自动中断任务，也不会另开预览实例。预览数据会保留，不自动合并到正式版；使用自定义数据目录的实例请沿用对应的安装与启动方式。
 
 ```sh
 workbench scan --json
@@ -45,9 +45,13 @@ workbench status
 
 `setup` 仅导入用户确认的模型元数据与来源引用，不改变现有默认项。`connect` 只为指定主控登记 MCP，并保留原配置备份。macOS 的命令位于 `~/.local/bin`，终端未找到时运行 `export PATH="$HOME/.local/bin:$PATH"`；Windows 安装器添加当前用户 PATH，重新打开终端后生效。
 
+只需一个来源时，使用 `workbench setup --source '<providerId>' --yes`。Codex 的组合选择、权限审批和原生恢复见 [MCP 接入说明](docs/MCP接入说明.md#选择-codex-并恢复原任务)。
+
+在「模型配置」中编辑 Codex 模型，可以选择「默认思考强度」。在「新建任务」中选好 Codex 和模型，再用「本次任务思考强度」覆盖这一次的档位。两个下拉框都按该模型实际支持的档位显示。模型默认选择「跟随本机 Codex 设置」时，沿用本机配置；已有任务续接时保留原档位。
+
 ## 用命令派发任务
 
-首次使用先在应用的「模型配置」中配置可用模型与凭据。原有 `agent-workbench` 命令继续保留，安装包自带两种命令入口和运行时：
+已有模型配置可以继续使用。首次安装时，可用 `workbench setup` 导入本机已有来源，也可以在桌面的「模型配置」中添加模型。原有 `agent-workbench` 命令继续保留，安装包自带两种命令入口和运行时：
 
 ```sh
 agent-workbench agents
@@ -58,7 +62,7 @@ agent-workbench result TASK_ID
 
 `agents` 列出真正可用的 Agent／模型组合；`run` 使用已保存的默认组合，未保存时选择 Claude Code。默认只读，`--write` 才允许在项目内修改文件。可用 `--agent ID --provider ID --model ID` 指定组合，用 `--detach` 返回任务 ID；结果不明的重试保留并复用打印的 `requestId`。任务需要授权或遇到冲突时，在工作台中处理，再用 `result` 读取结果。
 
-支持 MCP 的主控注册 `workbench mcp`；有命令执行能力的主控也可调用 `workbench call TOOL --args-file 参数.json`，参数与 MCP 工具一致。工具按需启动后台，窗口关闭时任务服务仍可工作。通用 [主控 Skill](skills/agent-workbench/SKILL.md) 和兼容 [派发 Skill](skills/agent-workbench-dispatch/SKILL.md) 随包提供。
+支持 MCP 的主控注册 `workbench mcp`；有命令执行能力的主控也可调用 `workbench call TOOL --args-file 参数.json`，参数与 MCP 工具一致。首次派发会自动启动独立的本机调度服务。可以直接在主控中派发、处理授权和读取结果，整个过程都可以关闭 Workbench 客户端。通用 [主控 Skill](skills/agent-workbench/SKILL.md) 和兼容 [派发 Skill](skills/agent-workbench-dispatch/SKILL.md) 随包提供。
 
 ## 模型与凭据
 
@@ -83,7 +87,9 @@ Claude Code 可通过 `isolatedChecks` 运行已明确授权的检查：指定�
 
 点击「收起到菜单栏」、关闭或最小化窗口，会先保存未发送内容与查看位置，再关闭窗口并释放界面进程；请求进行中等待其完成，保存失败则保留窗口。后台任务、MCP、托盘及授权通知继续运行；重新打开后恢复输入并读取历史。后台与执行器仍占用内存。
 
-菜单栏／托盘「退出 Agent Workbench」或系统退出快捷键才结束服务，应用最多等待 8 秒释放执行器子进程。应用退出会中断执行，重新打开后应检查任务再继续。它不是独立后台守护服务，也不能在主控会话结束后主动唤醒主控。
+选择菜单栏／托盘的「退出 Agent Workbench」或使用系统退出快捷键，只会退出桌面客户端。运行中的任务继续执行。重新打开看板可以查看同一任务和最新进度。桌面退出期间，主控仍可通过 MCP 查看和回应待授权请求。
+
+用 `workbench status` 查询调度服务，`workbench start` 可提前启动。需要升级或停止后台时，先等任务完成，再运行 `workbench stop`。关机、用户注销或停止调度服务后，下一次使用时应检查任务状态。主控会话结束后需重新连接才能查看结果。
 
 工作台默认连续 15 分钟没有输出或工具进展时停止任务；有效进展重置计时，等待用户授权时暂停。Grok 推理进度只用于更新计时，不保存推理正文。任务结束后仍需核对实际产物、文件差异与验收条件，Agent 报告不等于验收通过。
 
@@ -117,7 +123,7 @@ npm test
 npm start
 npm run build
 npm run package:portable
-npm run install:local  # macOS：覆盖更新正式版，须先退出应用
+npm run install:local  # macOS：覆盖更新正式版，先退出客户端并停止空闲服务
 ```
 
 `npm run package` 兼容原打包入口，但现在只生成候选文件，不替换正式应用。每个平台必须在对应的原生环境打包；CI 提供三平台构建和包运行检查，发布须使用与版本一致、已进入主线的标签。源码安装可用 `npm link` 获得 `agent-workbench`，或使用 `npm run cli -- agents`；新命令可用 `npm run workbench -- --help`。

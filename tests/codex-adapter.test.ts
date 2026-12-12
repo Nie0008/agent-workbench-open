@@ -19,6 +19,7 @@ function fixture(
   onRequest?: (request: Rpc, child: any) => any,
   options: {
     resumeId?: string;
+    reasoningLevel?: string;
     permissionGate?: Promise<PermissionOutcome>;
     canUseTool?: (name: string, input: any, ctx?: any) => Promise<PermissionOutcome>;
     allowDelegation?: boolean;
@@ -67,7 +68,7 @@ function fixture(
     taskId: 'task-parent',
     allowDelegation: options.allowDelegation ?? true,
     cwd: temp,
-    model: 'gpt-5.1',
+    model: 'gpt-5.1', codexModelProvider:'openai', reasoningLevel:options.reasoningLevel,
     providerId: 'codex-config:gpt-5.1:0123456789abcdef',
     env: options.env ?? { WORKBENCH_DATA_DIR: temp },
     canUseTool: options.canUseTool ?? (async () => options.permissionGate ?? ({ behavior: 'allow' } as PermissionOutcome)),
@@ -91,8 +92,12 @@ function fixture(
 
 function defaultResponse(request: Rpc): any {
   if (request.method === 'initialize') return {};
-  if (request.method === 'thread/start') return { thread: { id: 'native-codex-1' } };
-  if (request.method === 'thread/resume') return {};
+  if (request.method === 'mcpServerStatus/list') return {data:[{name:'external',runtimeStatus:'disabled'}]};
+  if (request.method === 'config/read') return {config:{mcp_servers:{external:{}}}};
+  if (request.method === 'thread/start' || request.method === 'thread/resume') return {
+    thread:{id:'native-codex-1', environments:[]}, model:request.params.model, modelProvider:request.params.modelProvider,
+    sandbox:{type:'readOnly', networkAccess:false}, approvalPolicy:'on-request', approvalsReviewer:'user',
+    reasoningEffort:request.params.config?.model_reasoning_effort ?? null };
   if (request.method === 'turn/start') return { turn: { id: 'turn-1', status: 'inProgress' } };
   if (request.method === 'turn/interrupt') return {};
   return {};
@@ -154,8 +159,10 @@ test('app-server streams text, usage without zero-fill, Workbench MCP, and nativ
     assert.deepEqual(initialize.params.capabilities, { experimentalApi: true, requestAttestation: false });
     assert.ok(f.requests.some((request) => request.method === 'initialized' && request.id === undefined));
     const started = f.requests.find((request) => request.method === 'thread/start')!;
-    assert.equal(started.params.approvalPolicy, 'untrusted');
-    assert.equal(started.params.sandbox, 'workspace-write');
+    assert.equal(started.params.approvalPolicy, 'on-request');
+    assert.equal(started.params.sandbox, 'read-only');
+    assert.deepEqual(started.params.environments, []);
+    assert.equal(started.params.config.mcp_servers.external.enabled, false);
     assert.equal(started.params.model, 'gpt-5.1');
     assert.deepEqual(started.params.config.mcp_servers.workbench, {
       command: '/usr/bin/node',
@@ -212,8 +219,8 @@ test('command approval is mapped to Bash with toolUseId; deny replies decline', 
   try {
     await f.session.send('prompt');
     await waitFor(() => f.clientResponses.some((response) => response.id === 'approval-1'), 'deny response');
-    assert.deepEqual(seen[0], { name: 'Bash', input: { command: 'ls -la', cwd: '/tmp/project' }, toolUseId: 'cmd-1' });
-    assert.equal(f.clientResponses.find((response) => response.id === 'approval-1')?.result, 'decline');
+    assert.deepEqual(seen[0], { name: 'Bash', input: { command: 'ls -la', cwd: '/tmp/project', argv:['ls','-la'] }, toolUseId: 'cmd-1' });
+    assert.equal(f.clientResponses.find((response) => response.id === 'approval-1')?.result.decision, 'decline');
     assert.ok(f.events.some((event) => event.kind === 'tool_use' && event.toolUseId === 'cmd-1' && event.name === 'Bash'));
     assert.ok(f.events.some((event) => event.kind === 'tool_result' && event.toolUseId === 'cmd-1' && event.isError === true));
     f.children[0].emit('close', 0, null);
@@ -236,7 +243,7 @@ test('file-change add maps to Write and interrupt cancels an in-flight approval'
     await f.session.send('prompt');
     await waitFor(() => f.events.some((event) => event.kind === 'tool_use' && event.name === 'Write'), 'Write tool_use');
     await f.session.interrupt(); await waitEnd(f.ends, 1);
-    assert.equal(f.clientResponses.find((response) => response.id === 'file-approval')?.result, 'cancel');
+    assert.equal(f.clientResponses.find((response) => response.id === 'file-approval')?.result.decision, 'cancel');
     assert.ok(f.requests.some((request) => request.method === 'turn/interrupt'));
     assert.equal(f.ends[0].reason, 'interrupted');
   } finally {
@@ -257,7 +264,7 @@ test('legacy exec approval deny uses ReviewDecision denied object', async () => 
   try {
     await f.session.send('prompt');
     await waitFor(() => f.clientResponses.some((response) => response.id === 42), 'legacy deny');
-    assert.deepEqual(f.clientResponses.find((response) => response.id === 42)?.result,
+    assert.deepEqual(f.clientResponses.find((response) => response.id === 42)?.result.decision,
       { denied: { rejection: 'Denied by Workbench' } });
     f.children[0].emit('close', 0, null);
     await waitEnd(f.ends, 1);
@@ -278,16 +285,15 @@ test('permissions extra grants forward real target paths to canUseTool and never
   }, {
     canUseTool: async (name, input) => {
       seen.push({ name, input });
-      return { behavior: name === 'WebSearch' ? 'deny' : 'allow' };
+      return { behavior: name === 'CodexPermission' ? 'deny' : 'allow' };
     },
   });
   try {
     await f.session.send('prompt');
     await waitFor(() => f.clientResponses.some((response) => response.id === 'perm-1'), 'permissions reply');
     assert.deepEqual(seen, [
-      { name: 'Read', input: { paths: ['/outside/secret'] } },
-      { name: 'Write', input: { paths: ['/outside/out'] } },
-      { name: 'WebSearch', input: {} },
+      {name:'CodexPermission',input:{permissions:{fileSystem:{read:['/outside/secret'],write:['/outside/out']},network:{enabled:true}},
+        scope:'turn',cwd:'/tmp/project'}},
     ]);
     assert.deepEqual(f.clientResponses.find((response) => response.id === 'perm-1')?.result, {
       permissions: { network: { enabled: false }, fileSystem: { read: [], write: [] } },
@@ -372,7 +378,7 @@ test('delegation-off threads omit Workbench MCP config', async () => {
   try {
     await f.session.send('solo'); await waitEnd(f.ends, 1);
     const started = f.requests.find((request) => request.method === 'thread/start')!;
-    assert.equal(started.params.config, undefined);
+    assert.equal(started.params.config.mcp_servers.workbench, undefined);
   } finally { await f.session.close(); f.dispose(); }
 });
 
@@ -425,4 +431,42 @@ test('codexNativeEnv strips credential names and keeps SSH_AUTH_SOCK', () => {
       else process.env[key] = value;
     }
   }
+});
+
+test('a wrong native model, provider or reasoning effort stops new and resumed threads before turn/start', async () => {
+  for (const resumeId of [undefined,'native-codex-1']) {
+    for (const wrong of [{model:'another-model'}, {modelProvider:'another-provider'}, {reasoningEffort:'low'}]) {
+      const f = fixture(request => {
+        if (request.method === 'thread/start' || request.method === 'thread/resume') return {...defaultResponse(request), ...wrong};
+        return defaultResponse(request);
+      }, {resumeId,reasoningLevel:'high'});
+      try {
+        await f.session.send('test'); await waitEnd(f.ends, 1);
+        assert.equal(f.ends[0].reason, 'error');
+        assert.ok(!f.requests.some(r => r.method === 'turn/start'));
+      } finally { await f.session.close(); f.dispose(); }
+    }
+  }
+});
+
+test('task tools cannot write on a denied call and do not follow a dangling file link', async () => {
+  const {runCodexTool} = await import('../src/main/adapters/codex-tools');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-codex-tools-'));
+  const file = path.join(dir, 'test.txt');
+  let allow = false;
+  const opts = {cwd:dir, onEvent:()=>{}, canUseTool:async()=>({behavior:allow?'allow':'deny'})} as any;
+  const write = (name:string) => runCodexTool(opts,{tool:'Write',callId:'1',arguments:{file_path:name,content:'test'}},
+    ()=>true,async()=>{ throw new Error('unexpected command'); });
+  try {
+    await assert.rejects(write(file), /未授权/);
+    assert.equal(fs.existsSync(file), false);
+    allow = true;
+    await write(file);
+    assert.equal(fs.readFileSync(file,'utf8'), 'test');
+    if (process.platform !== 'win32') {
+      fs.symlinkSync(path.join(dir,'missing'),path.join(dir,'link'));
+      await assert.rejects(write('link'), /普通文件/);
+      assert.equal(fs.existsSync(path.join(dir,'missing')), false);
+    }
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 });

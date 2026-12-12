@@ -75,7 +75,7 @@ function Assert-Stopped {
       continue
     }
     if ($executable.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
-      throw 'Agent Workbench is running. Quit it yourself before installing; no task has been stopped.'
+      throw 'Agent Workbench is running. Quit the desktop and, for versions with a separate service, run workbench stop when tasks are idle.'
     }
   }
 }
@@ -133,7 +133,7 @@ try {
   $metadata = Get-Content -LiteralPath (Join-Path $bundle 'bundle.json') -Raw | ConvertFrom-Json
   if ($metadata.platform -ne 'win32' -or $metadata.arch -ne 'x64') { throw 'Wrong package platform or architecture' }
   $source = Join-Path $bundle 'app'
-  if (-not (Test-Path -LiteralPath (Join-Path $source 'electron.exe')) -or -not (Test-Path -LiteralPath (Join-Path $source 'resources\app\dist\main\cli.js')) -or -not (Test-Path -LiteralPath (Join-Path $source 'resources\app\bin\agent-workbench.mjs')) -or -not (Test-Path -LiteralPath (Join-Path $bundle 'bin\agent-workbench.cmd'))) { throw 'Incomplete application bundle' }
+  if (-not (Test-Path -LiteralPath (Join-Path $source 'electron.exe')) -or -not (Test-Path -LiteralPath (Join-Path $source 'resources\app\dist\main\cli.js')) -or -not (Test-Path -LiteralPath (Join-Path $source 'resources\app\dist\main\daemon.js')) -or -not (Test-Path -LiteralPath (Join-Path $source 'resources\app\bin\agent-workbench.mjs')) -or -not (Test-Path -LiteralPath (Join-Path $bundle 'bin\agent-workbench.cmd'))) { throw 'Incomplete application bundle' }
   Assert-Stopped
   New-Item -ItemType Directory -Path $InstallRoot -Force | Out-Null
   # Keep staging on the destination volume so final moves are atomic.
