@@ -4,6 +4,7 @@ import type { Store } from './store';
 import type { CredentialManager } from './credentials';
 import { GROK_SUPER_PROVIDER, GROK_SUPER_PROVIDER_ID, isGrokConfigProviderId } from './grok-models';
 import { isCodexConfigProviderId } from './codex-models';
+import { isMagpieProviderId, magpieProviders } from './magpieModels';
 
 export const MODEL_CATALOG_KEY = 'modelCatalog.v1';
 export const AGENT_IDS = ['claude-code', 'grok', 'dsh', 'zcode', 'codex'] as const;
@@ -14,7 +15,9 @@ export const CC_SWITCH_AGENTS = AGENT_IDS.filter((id) => id !== 'codex');
 export interface ModelProfileInput extends Omit<ModelProfile, 'id' | 'sourceFingerprint'> { id?: string }
 
 function fingerprint(source: ProviderInfo): string {
-  return crypto.createHash('sha256').update(source.baseUrl).digest('hex');
+  // magpie 聚合路由下多个模型共用同一 baseUrl，改用完整模型 id 区分来源快照。
+  const basis = isMagpieProviderId(source.providerId) ? source.model : source.baseUrl;
+  return crypto.createHash('sha256').update(basis).digest('hex');
 }
 
 function validate(input: ModelProfileInput): ModelProfileInput {
@@ -40,9 +43,25 @@ function validate(input: ModelProfileInput): ModelProfileInput {
 }
 
 export class ModelCatalog {
+  // magpie 探测结果只在显式刷新（导入按钮 / CLI）时更新；进程重启后由已保存的
+  // magpie 档案合成来源，保证已导入模型仍可列出与绑定（指纹基于模型 id，仍可校验）。
+  private magpieCache: ProviderInfo[] = [];
   constructor(private store: Store, private credentials: CredentialManager,
     private grokProviders: () => ProviderInfo[],
-    private codexProviders: () => ProviderInfo[] = () => []) {}
+    private codexProviders: () => ProviderInfo[] = () => [],
+    private loadMagpieProviders: () => Promise<ProviderInfo[]> = magpieProviders) {}
+
+  async refreshMagpie(): Promise<ProviderInfo[]> {
+    try { this.magpieCache = await this.loadMagpieProviders(); }
+    catch { this.magpieCache = []; }
+    return this.magpieCache;
+  }
+
+  private magpieSources(): ProviderInfo[] {
+    if (this.magpieCache.length) return this.magpieCache;
+    return this.list().filter((profile) => isMagpieProviderId(profile.providerId)).map((profile) =>
+      ({ providerId: profile.providerId, name: profile.name, baseUrl: '', model: profile.model }));
+  }
 
   private read(): ModelProfile[] | null {
     const raw = this.store.getKV(MODEL_CATALOG_KEY);
@@ -59,7 +78,7 @@ export class ModelCatalog {
 
   importAvailable(sourceIds?: string[]): { added: number; profiles: ModelProfile[] } {
     const profiles = this.list();
-    const sources = [...this.credentials.listProviderInfos(), GROK_SUPER_PROVIDER, ...this.grokProviders(), ...this.codexProviders()];
+    const sources = [...this.credentials.listProviderInfos(), GROK_SUPER_PROVIDER, ...this.grokProviders(), ...this.codexProviders(), ...this.magpieSources()];
     let added = 0;
     for (const source of sources) {
       if (sourceIds && !sourceIds.includes(source.providerId)) continue;
@@ -117,18 +136,24 @@ export class ModelCatalog {
     if (providerId === GROK_SUPER_PROVIDER_ID) return GROK_SUPER_PROVIDER;
     if (isGrokConfigProviderId(providerId)) return this.grokProviders().find((p) => p.providerId === providerId);
     if (isCodexConfigProviderId(providerId)) return this.codexProviders().find((p) => p.providerId === providerId);
+    if (isMagpieProviderId(providerId)) return this.magpieSources().find((p) => p.providerId === providerId);
     return this.credentials.listProviderInfos().find((p) => p.providerId === providerId);
   }
 
   availableProfiles(sources = this.sourceOptions()): ModelProfile[] {
-    const sourceMap = new Map(sources.map((source) => [source.providerId, source]));
+    // magpie 同一供应商下多模型共享 providerId：先按 (providerId,model) 精确匹配，
+    // 未命中再回退 providerId 级匹配（兼容 CC Switch「一凭据多模型」：来源 model 是默认模型，
+    // 档案 model 是派生模型，指纹都基于 baseUrl，仍可校验）。
+    const exact = new Map(sources.map((source) => [`${source.providerId}\u0000${source.model}`, source]));
+    const byProvider = new Map(sources.map((source) => [source.providerId, source]));
     return this.list().filter((profile) => {
-      const source = sourceMap.get(profile.providerId);
+      const source = exact.get(`${profile.providerId}\u0000${profile.model}`)
+        ?? (isMagpieProviderId(profile.providerId) ? undefined : byProvider.get(profile.providerId));
       return !!source && (profile.sourceFingerprint === undefined || profile.sourceFingerprint === fingerprint(source));
     });
   }
 
   sourceOptions(): ProviderInfo[] {
-    return [...this.credentials.listProviderInfos(), GROK_SUPER_PROVIDER, ...this.grokProviders(), ...this.codexProviders()];
+    return [...this.credentials.listProviderInfos(), GROK_SUPER_PROVIDER, ...this.grokProviders(), ...this.codexProviders(), ...this.magpieSources()];
   }
 }

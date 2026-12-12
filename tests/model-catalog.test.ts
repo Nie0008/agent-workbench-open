@@ -206,15 +206,15 @@ test('native reference import preserves encrypted local sources, defaults and ex
   }
 });
 
-test('Codex native config is exclusive to the Codex executor and does not inherit CC Switch agents', () => {
+test('Codex native config is exclusive to the Codex executor and does not inherit CC Switch agents', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-codex-catalog-'));
   const store = new Store(path.join(root, 'wb.db'));
   const source = { providerId: 'codex-config:gpt-5.1:0123456789abcdef', name: 'Codex 配置 gpt-5.1',
     baseUrl: '', model: 'gpt-5.1', isCurrent: false, codexModelProvider:'openai' };
   const service = new TaskService(store, new CredentialManager(path.join(root, 'missing.db'), { ttlMs: 0 }),
-    () => [], () => [source]);
+    () => [], () => [source], undefined, async () => []);
   try {
-    service.importModelProfiles();
+    await service.importModelProfiles();
     assert.deepEqual(service.modelCatalog.find(source.providerId, 'gpt-5.1')?.agents, ['codex']);
     assert.throws(() => service.saveModelProfile({ name: 'Codex plus Grok', providerId: source.providerId,
       model: 'gpt-5.1', agents: ['codex', 'grok'] }), /Codex 配置仅能供 Codex 执行器使用/);

@@ -39,15 +39,15 @@ interface Fixture {
   close: () => void;
 }
 
-function makeFixture(withProvider = true): Fixture {
+async function makeFixture(withProvider = true): Promise<Fixture> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-policy-'));
   const dbPath = path.join(dir, 'wb.db');
   const store = new Store(dbPath);
   const cm = withProvider
     ? new CredentialManager(ccDb, { ttlMs: 0 })
     : new CredentialManager(path.join(dir, 'missing-cc.db'), { ttlMs: 0 });
-  const service = new TaskService(store, cm);
-  service.importModelProfiles(); // Fixture explicitly opts in to synthetic model import.
+  const service = new TaskService(store, cm, undefined, undefined, undefined, async () => []);
+  await service.importModelProfiles(); // Fixture explicitly opts in to synthetic model import.
   const notifications: any[] = [];
   service.permissionNotifier = (info) => notifications.push(info);
   const projectRoot = path.join(dir, 'proj');
@@ -70,7 +70,7 @@ function makeFixture(withProvider = true): Fixture {
 
 let f: Fixture;
 
-beforeEach(() => {
+beforeEach(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-policy-cc-'));
   ccDb = path.join(tmp, 'cc-switch.db');
   const db = new DatabaseSync(ccDb);
@@ -79,7 +79,7 @@ beforeEach(() => {
     is_current INTEGER DEFAULT 0, sort_index INTEGER DEFAULT 0)`);
   db.close();
   insertProvider(PROV_A, 'Fake A', 'model-a', 'TEST-KEY-A');
-  f = makeFixture();
+  f = await makeFixture();
 });
 
 afterEach(() => {

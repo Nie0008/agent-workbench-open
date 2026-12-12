@@ -10,7 +10,7 @@ import { TaskService } from '../src/main/taskService';
 import { grokSuperConfigAvailable, listGrokConfigProviders } from '../src/main/grok-models';
 import type { ProviderInfo } from '../src/shared/types';
 
-test('Workbench catalog shares configured models across local agents and rejects unconfigured routes', () => {
+test('Workbench catalog shares configured models across local agents and rejects unconfigured routes', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-external-registration-'));
   const cc = path.join(root, 'cc.db');
   const db = new DatabaseSync(cc);
@@ -26,8 +26,8 @@ test('Workbench catalog shares configured models across local agents and rejects
   const codexConfigured: ProviderInfo = { providerId: 'codex-config:gpt-5.1:0123456789abcdef',
     name: 'Codex 配置 gpt-5.1', codexModelProvider:'openai', baseUrl: '', model: 'gpt-5.1', isCurrent: false };
   let codexProviders = [codexConfigured];
-  const service = new TaskService(store, new CredentialManager(cc, { ttlMs: 0 }), () => configuredProviders, () => codexProviders);
-  service.importModelProfiles(); // Explicit synthetic setup.
+  const service = new TaskService(store, new CredentialManager(cc, { ttlMs: 0 }), () => configuredProviders, () => codexProviders, undefined, async () => []);
+  await service.importModelProfiles(); // Explicit synthetic setup.
   try {
     const project = service.createProject(root);
     const ids = service.adapters().map((adapter) => adapter.id);

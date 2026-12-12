@@ -236,6 +236,7 @@ export class ControlServer {
       }
       case 'config.scan': return { ok: true, ...ts.scanConfiguration() };
       case 'config.import': return { ok: true, ...ts.importConfiguration(p.confirmed, p.fingerprint, p.sourceIds) };
+      case 'models.importMagpie': return { ok: true, ...await ts.importModelProfiles({ magpieOnly: true }) };
       case 'projects.list':
         return { ok: true, projects: ts.listProjects() };
       case 'projects.create': {

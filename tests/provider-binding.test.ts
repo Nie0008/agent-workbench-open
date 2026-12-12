@@ -34,7 +34,7 @@ function deleteProvider(id: string) {
 }
 function wait(ms: number) { return new Promise((r) => setTimeout(r, ms)); }
 
-beforeEach(() => {
+beforeEach(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-prov-'));
   ccDb = path.join(tmp, 'cc-switch.db');
   wbDb = path.join(tmp, 'wb.db');
@@ -47,8 +47,8 @@ beforeEach(() => {
   insertProvider(PROV_B, 'Fake B', 'model-b', 'TEST-KEY-B');
   cm = new CredentialManager(ccDb, { ttlMs: 0 });
   store = new Store(wbDb);
-  ts = new TaskService(store, cm);
-  ts.importModelProfiles(); // Synthetic fixtures represent already configured installations.
+  ts = new TaskService(store, cm, undefined, undefined, undefined, async () => []);
+  await ts.importModelProfiles(); // Synthetic fixtures represent already configured installations.
   ts.broadcast = () => {};
   ts.registerMockScript('fast', FAST);
 });
@@ -100,8 +100,8 @@ test('委派子任务继承父任务供应商与模型；重启恢复后绑定�
   ts.shutdown(); store.close();
   store = new Store(wbDb);
   cm = new CredentialManager(ccDb, { ttlMs: 0 });
-  ts = new TaskService(store, cm);
-  ts.importModelProfiles(); // Synthetic fixtures represent already configured installations.
+  ts = new TaskService(store, cm, undefined, undefined, undefined, async () => []);
+  await ts.importModelProfiles(); // Synthetic fixtures represent already configured installations.
   ts.broadcast = () => {};
   ts.registerMockScript('fast', FAST);
   ts.restoreOnStartup();

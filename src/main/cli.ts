@@ -103,7 +103,15 @@ function connect(client: string) {
 async function main() {
   switch(command){
     case '--help':case 'help':
-      process.stdout.write('Agent Workbench\n  setup [--noninteractive | --source ID --yes]  扫描并导入选定模型\n  scan [--json]            只读扫描 Agent / 模型配置\n  connect dsh|codex|claude-code  接入指定主控\n  start | status | stop   启动、查询或停止后台调度服务\n  mcp                     标准 stdio MCP\n  call TOOL [--args-file FILE]  调用同一工具（也接受 stdin JSON）\n');return;
+      process.stdout.write('Agent Workbench\n  setup [--noninteractive | --source ID --yes]  扫描并导入选定模型\n  scan [--json]            只读扫描 Agent / 模型配置\n  import-magpie            从 magpie 本地网关导入可用模型\n  connect dsh|codex|claude-code  接入指定主控\n  start | status | stop   启动、查询或停止后台调度服务\n  mcp                     标准 stdio MCP\n  call TOOL [--args-file FILE]  调用同一工具（也接受 stdin JSON）\n');return;
+    case 'import-magpie': {
+      await ensureService();
+      const imported = await checked('models.importMagpie');
+      const found = Number(imported.magpieFound ?? 0);
+      if (!found) { process.stdout.write('magpie 未运行或无可用模型；未导入。可用 MAGPIE_URL 覆盖网关地址。\n'); return; }
+      process.stdout.write(`magpie 发现 ${found} 个模型；本次导入 ${imported.added} 个新模型配置${imported.magpieAdded ? `（magpie 新增 ${imported.magpieAdded} 个）` : ''}。重复导入不会产生重复条目。\n`);
+      return;
+    }
     case 'status':
       { const state = await serviceRpc('app.info', {}, 1200);
         output({ ...state, running: state.ok === true && state.serviceMode === true, dataDir: workbenchDataDir() }); }

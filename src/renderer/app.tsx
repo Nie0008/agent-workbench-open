@@ -891,7 +891,9 @@ function ModelManagerModal({ info, onClose, stateKey='models' }: { info: AppInfo
     setBusy(true);
     const result = await api('models.import');
     setBusy(false);
-    setNotice(result.ok ? `已导入 ${result.data.added} 个新模型配置。` : result.error ?? '导入失败');
+    setNotice(result.ok ? `已导入 ${result.data.added} 个新模型配置${result.data.magpieFound
+      ? `；magpie 发现 ${result.data.magpieFound} 个模型${result.data.magpieAdded ? `，新增 ${result.data.magpieAdded} 个` : ''}`
+      : '；magpie 未运行或无可用模型'}。` : result.error ?? '导入失败');
     if (result.ok) await refresh();
   };
   const saveSource = async () => {
@@ -937,7 +939,7 @@ function ModelManagerModal({ info, onClose, stateKey='models' }: { info: AppInfo
       {(catalog?.sources ?? []).filter((item) => !item.providerId.startsWith('workbench-local:')
         && !item.providerId.startsWith('native:')
         && item.providerId !== 'grok-super-oauth' && !item.providerId.startsWith('grok-config:')
-        && !item.providerId.startsWith('codex-config:')).map((item) => {
+        && !item.providerId.startsWith('codex-config:') && !item.providerId.startsWith('magpie:')).map((item) => {
         const copied = catalog?.sources.some((source) => source.importedFromCcSwitchId === item.providerId);
         return <div className="model-manager-row" key={item.providerId}>
           <div><strong>{item.name}</strong><span className="model-manager-detail">CC Switch · {item.model} · {copied ? '已复制到 Workbench' : '尚未复制'}</span></div>
@@ -949,6 +951,10 @@ function ModelManagerModal({ info, onClose, stateKey='models' }: { info: AppInfo
           <div><strong>{item.name}</strong><span className="model-manager-detail">{item.model} · {item.baseUrl}</span></div>
           <div><button className="btn small" onClick={() => { setSourceDraft(projectSourceDraft({ ...item, authMode:item.authMode ?? 'api_key' })); setSourceApiKey(''); }}>编辑</button>{' '}
             <button className="btn small danger" disabled={busy} onClick={() => void deleteSource(item.providerId)}>删除</button></div>
+        </div>)}
+      {(catalog?.sources ?? []).filter((item) => item.providerId.startsWith('magpie:')).map((item) =>
+        <div className="model-manager-row" key={item.providerId}>
+          <div><strong>{item.providerId}</strong><span className="model-manager-detail">magpie · {item.model} · {item.baseUrl || '重启前暂离线'}</span></div>
         </div>)}
       {sourceDraft && <div className="model-manager-form">
         <h3>{sourceDraft.providerId ? '编辑本地凭据来源' : '添加本地凭据来源'}</h3>
@@ -971,13 +977,13 @@ function ModelManagerModal({ info, onClose, stateKey='models' }: { info: AppInfo
       </div>}
       <div className="model-manager-actions">
         <button className="btn" onClick={newDraft}>＋ 添加模型</button>
-        <button className="btn" disabled={busy} onClick={() => void importSources()}>导入当前来源</button>
+        <button className="btn" disabled={busy} onClick={() => void importSources()}>导入当前来源（含 magpie）</button>
       </div>
       <div className="model-manager-list">
         {(catalog?.profiles ?? []).map((profile) => {
           const available = (catalog?.providers ?? []).some((item) => item.profileId === profile.id);
           return <div className="model-manager-row" key={profile.id}>
-            <div><strong>{profile.name}</strong><span className="model-manager-detail">{profile.model} · {profile.agents.join(' / ')} · {available ? '可选择' : '来源不可用'}</span></div>
+            <div><strong>{profile.name}</strong><span className="model-manager-detail">{profile.providerId.startsWith('magpie:') ? `${profile.providerId} · ` : ''}{profile.model} · {profile.agents.join(' / ')} · {available ? '可选择' : '来源不可用'}</span></div>
             <div><button className="btn small" onClick={() => { setDraft({ ...profile }); setNotice(''); }}>编辑</button>{' '}
               <button className="btn small danger" disabled={busy} onClick={() => void remove(profile)}>删除</button></div>
           </div>;
@@ -989,7 +995,7 @@ function ModelManagerModal({ info, onClose, stateKey='models' }: { info: AppInfo
         <input type="text" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="例如 项目模型" />
         <label>凭据来源</label>
         <select value={draft.providerId} onChange={(e) => selectSource(e.target.value)}>
-          {(catalog?.sources ?? []).map((item) => <option key={item.providerId} value={item.providerId}>{item.name}（{item.providerId === 'grok-super-oauth' || item.providerId.startsWith('grok-config:') ? 'Grok' : item.providerId.startsWith('codex-config:') ? 'Codex' : item.providerId.startsWith('workbench-local:') ? 'Workbench' : item.providerId.startsWith('native:') ? '本机' : 'CC Switch'}）</option>)}
+          {(catalog?.sources ?? []).map((item) => <option key={item.providerId} value={item.providerId}>{item.name}（{item.providerId === 'grok-super-oauth' || item.providerId.startsWith('grok-config:') ? 'Grok' : item.providerId.startsWith('codex-config:') ? 'Codex' : item.providerId.startsWith('workbench-local:') ? 'Workbench' : item.providerId.startsWith('native:') ? '本机' : item.providerId.startsWith('magpie:') ? 'magpie' : 'CC Switch'}）</option>)}
         </select>
         <label>模型 ID</label>
         <input type="text" value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} placeholder="例如 model-id" />

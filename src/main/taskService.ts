@@ -9,6 +9,7 @@ import { TaskWaiter, type WatchTarget } from './scheduler';
 import { CredentialManager, type LocalSourceInput } from './credentials';
 import { ClaudeCodeAdapter } from './adapters/claude';
 import { codexRunnableModels, type CodexModelLevels } from './codexHistory';
+import { magpieProviders } from './magpieModels';
 import { CodexAdapter } from './adapters/codex';
 import { DshAdapter } from './adapters/dsh';
 import { GrokAdapter } from './adapters/grok';
@@ -132,10 +133,12 @@ export class TaskService {
     private readonly grokModelProviderList: (refresh?: boolean) => ProviderInfo[] =
       (refresh) => listGrokConfigProviders({ refresh }),
     private readonly codexModelProviderList: () => ProviderInfo[] = () => listCodexConfigProviders(),
-    private readonly loadCodexModels: () => Promise<CodexModelLevels> = codexRunnableModels) {
+    private readonly loadCodexModels: () => Promise<CodexModelLevels> = codexRunnableModels,
+    // magpie 来源探测只在显式导入时发起；测试注入空加载器以避免真实网络请求。
+    private readonly loadMagpieModels: () => Promise<ProviderInfo[]> = magpieProviders) {
     this.waiter = new TaskWaiter(store);
     this.modelCatalog = new ModelCatalog(store, credentials, () => this.grokModelProviderList(),
-      () => this.codexModelProviderList());
+      () => this.codexModelProviderList(), () => this.loadMagpieModels());
     this.memory = new MemoryService(store);
   }
   waitTaskEvents(targets: WatchTarget[], timeoutMs?: number, signal?: AbortSignal) { return this.waiter.wait(targets, timeoutMs, signal); }
@@ -259,7 +262,14 @@ export class TaskService {
     if (!models?.get(model)?.includes(level)) throw new Error(`Codex 模型 ${model} 不支持所选思考强度，请刷新可用档位`);
   }
   deleteModelProfile(id: string) { this.modelCatalog.remove(id); return { deleted: id }; }
-  importModelProfiles() { return this.modelCatalog.importAvailable(); }
+  async importModelProfiles(options: { magpieOnly?: boolean } = {}) {
+    const magpie = await this.modelCatalog.refreshMagpie();
+    const magpieBefore = this.modelCatalog.list().filter((item) => item.providerId.startsWith('magpie:')).length;
+    // magpieOnly：只导入 magpie 来源；不可达时 sourceIds 为空 → 不触碰任何其他来源。
+    const result = this.modelCatalog.importAvailable(options.magpieOnly ? magpie.map((s) => s.providerId) : undefined);
+    const magpieAfter = result.profiles.filter((item) => item.providerId.startsWith('magpie:')).length;
+    return { ...result, magpieFound: magpie.length, magpieAdded: magpieAfter - magpieBefore };
+  }
   saveCredentialSource(input: LocalSourceInput) {
     const source = this.credentials.saveLocalSource(input);
     this.modelCatalog.importAvailable([source.providerId]);
