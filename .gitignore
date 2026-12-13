@@ -27,3 +27,10 @@ security-audit-report-*.md
 
 # Local sub-agent execution records
 .codex-adaptive-agents/
+
+# Local PM records and Python caches
+PROJECT.md
+TASK-REPORT-*.md
+task-briefs/
+__pycache__/
+*.pyc
